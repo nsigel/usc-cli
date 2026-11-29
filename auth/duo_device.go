@@ -161,26 +161,8 @@ func CreateDuoDevice(ctx context.Context, options Options) (*DuoDevice, error) {
 		result.CredentialsSaved = true
 	}
 	if name := strings.TrimSpace(options.DuoDeviceName); name != "" {
-		body, err := json.Marshal(map[string]string{"name": name})
-		if err != nil {
-			return result, err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, base+"/frame/device-management/api/phone/"+url.PathEscape(result.ID), strings.NewReader(string(body)))
-		if err != nil {
-			return result, err
-		}
-		req.Header.Set("X-Xsrftoken", token)
-		req.Header.Set("Origin", base)
-		req.Header.Set("Referer", base+"/frame/device-management/portal")
-		req.Header.Set("Content-Type", "application/json")
-		var renamed struct {
-			Stat string `json:"stat"`
-		}
-		if err := duoDeviceRequest(s, req, &renamed); err != nil {
+		if err := renameDuoPhone(ctx, s, base, token, result.ID, name); err != nil {
 			return result, fmt.Errorf("device %s activated but naming failed; do not create another device: %w", result.ID, err)
-		}
-		if renamed.Stat != "OK" {
-			return result, fmt.Errorf("device %s activated but Duo did not confirm its name; do not create another device", result.ID)
 		}
 		result.Name = name
 	}
@@ -188,6 +170,31 @@ func CreateDuoDevice(ctx context.Context, options Options) (*DuoDevice, error) {
 		return result, fmt.Errorf("device %s activated but session was not saved: %w", result.ID, err)
 	}
 	return result, nil
+}
+
+func renameDuoPhone(ctx context.Context, s *Session, base, token, id, name string) error {
+	body, err := json.Marshal(map[string]string{"name": name})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, base+"/frame/device-management/api/phone/"+url.PathEscape(id), strings.NewReader(string(body)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Xsrftoken", token)
+	req.Header.Set("Origin", base)
+	req.Header.Set("Referer", base+"/frame/device-management/portal")
+	req.Header.Set("Content-Type", "application/json")
+	var response struct {
+		Stat string `json:"stat"`
+	}
+	if err := duoDeviceRequest(s, req, &response); err != nil {
+		return err
+	}
+	if response.Stat != "OK" {
+		return errors.New("Duo did not confirm the device name")
+	}
+	return nil
 }
 
 func duoDeviceRequest(s *Session, req *http.Request, out any) error {
@@ -332,4 +339,45 @@ func DeleteDuoDevice(ctx context.Context, options Options, id string) (*DuoDevic
 		}
 	}
 	return result, nil
+}
+
+type DuoDeviceRename struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// RenameDuoDevice sets the name of a Duo phone or TOTP device.
+func RenameDuoDevice(ctx context.Context, options Options, id, name string) (*DuoDeviceRename, error) {
+	if id == "" || strings.ContainsAny(id, "/?#") {
+		return nil, errors.New("a valid device ID is required")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("a device name is required")
+	}
+	s, err := OpenSession(options, CookiePolicy{})
+	if err != nil {
+		return nil, err
+	}
+	base, portal, err := duoPortal(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	found := false
+	for _, phone := range portal.Phones {
+		found = found || phone.Key == id
+	}
+	if !found {
+		for _, cred := range portal.WebAuthn {
+			if cred.Key == id {
+				return nil, errors.New("WebAuthn credentials must be renamed in USC Duo device management")
+			}
+		}
+		return nil, fmt.Errorf("no Duo phone or TOTP device has ID %s; run usc duo device list to find it", id)
+	}
+	if err := renameDuoPhone(ctx, s, base, portal.XSRF, id, name); err != nil {
+		return nil, err
+	}
+	_ = s.save()
+	return &DuoDeviceRename{ID: id, Name: name}, nil
 }

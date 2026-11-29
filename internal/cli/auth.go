@@ -35,10 +35,11 @@ func loginCommand() *cobra.Command {
 			"            Use when the user's browser cannot reach this machine.\n" +
 			"Then wait for completion with: usc auth status --wait URL\n\n" +
 			"Terminal and CI sign-in (without --web or --remote):\n" +
-			"  In an interactive terminal, prompts for NetID, password, and Duo method to\n" +
-			"  enroll a Duo device in one pass (or pass --push-device, --mobile-code,\n" +
-			"  --sms-device, or --bypass directly). Non-interactively, reads USC_*\n" +
-			"  environment variables and supports --push-device or --bypass.",
+			"  In an interactive terminal, prompts for NetID, password, device name (unless\n" +
+			"  --device-name is passed), and Duo method to enroll a Duo device in one pass\n" +
+			"  (or pass --push-device, --mobile-code, --sms-device, or --bypass directly).\n" +
+			"  Non-interactively, reads USC_* environment variables and supports\n" +
+			"  --push-device or --bypass.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if serve, _ := cmd.Flags().GetBool("web-serve"); serve {
@@ -103,6 +104,11 @@ func loginCommand() *cobra.Command {
 			}
 			if !bypass && options.Credentials.DuoTOTPSecret == "" {
 				explicitMethod := mobile || options.DuoPushDevice != "" || options.DuoSMSDevice != ""
+				if interactive && strings.TrimSpace(options.DuoDeviceName) == "" {
+					if options.DuoDeviceName, err = promptDeviceName(cmd, reader); err != nil {
+						return err
+					}
+				}
 				result, err := auth.CreateDuoDevice(cmd.Context(), options)
 				var required *auth.DuoMethodsRequired
 				if interactive && !explicitMethod && errors.As(err, &required) {
@@ -259,6 +265,26 @@ func logoutCommand() *cobra.Command {
 	}
 	cmd.Flags().Bool("delete-device", false, "Delete the saved CLI Duo device from your USC account before logging out")
 	return cmd
+}
+
+// promptDeviceName asks for the name shown in the user's Duo device list,
+// suggesting one based on this computer's host name.
+func promptDeviceName(cmd *cobra.Command, reader *bufio.Reader) (string, error) {
+	suggested := "usc"
+	if host, err := os.Hostname(); err == nil {
+		if host, _, _ = strings.Cut(host, "."); host != "" {
+			suggested = "usc on " + host
+		}
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Name for this device in Duo [%s]: ", suggested)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	if name := strings.TrimSpace(line); name != "" {
+		return name, nil
+	}
+	return suggested, nil
 }
 
 func promptPasscode(cmd *cobra.Command, input *os.File, sms bool) func() (string, error) {

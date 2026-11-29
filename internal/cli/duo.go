@@ -51,18 +51,9 @@ func duoCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			id := ""
-			if len(args) == 1 {
-				id = args[0]
-			} else {
-				credentials, err := options.ResolveCredentials()
-				if err != nil {
-					return err
-				}
-				id = credentials.DuoDeviceID
-				if id == "" {
-					return errors.New("no saved Duo device ID; specify DEVICE_ID (run usc duo device list to find it)")
-				}
+			id, err := deviceArgument(options, args)
+			if err != nil {
+				return err
 			}
 			result, err := auth.DeleteDuoDevice(cmd.Context(), options, id)
 			if err != nil {
@@ -71,5 +62,43 @@ func duoCommand() *cobra.Command {
 			return writeJSON(cmd, result)
 		},
 	}
-	return group("duo", "Manage Duo enrollment", group("device", "Manage Duo devices", list, create, del))
+	rename := &cobra.Command{
+		Use:   "rename [DEVICE_ID]",
+		Short: "Rename a Duo phone/TOTP device (defaults to the saved CLI device)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			options, err := signIn()
+			if err != nil {
+				return err
+			}
+			id, err := deviceArgument(options, args)
+			if err != nil {
+				return err
+			}
+			name, _ := cmd.Flags().GetString("device-name")
+			result, err := auth.RenameDuoDevice(cmd.Context(), options, id, name)
+			if err != nil {
+				return err
+			}
+			return writeJSON(cmd, result)
+		},
+	}
+	rename.Flags().String("device-name", "", "New name for the Duo device")
+	_ = rename.MarkFlagRequired("device-name")
+	return group("duo", "Manage Duo enrollment", group("device", "Manage Duo devices", list, create, rename, del))
+}
+
+// deviceArgument returns DEVICE_ID from args, or the saved CLI device ID.
+func deviceArgument(options auth.Options, args []string) (string, error) {
+	if len(args) == 1 {
+		return args[0], nil
+	}
+	credentials, err := options.ResolveCredentials()
+	if err != nil {
+		return "", err
+	}
+	if credentials.DuoDeviceID == "" {
+		return "", errors.New("no saved Duo device ID; specify DEVICE_ID (run usc duo device list to find it)")
+	}
+	return credentials.DuoDeviceID, nil
 }
