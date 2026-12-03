@@ -50,13 +50,10 @@ type flow struct {
 	passwordFailures int
 	duoFailures      int
 
-	workers         sync.WaitGroup
-	codes           chan string
-	delivered       chan struct{}
-	deliver         sync.Once
-	pageGrace       sync.Once
-	pageDelivered   bool
-	waiterDelivered bool
+	workers   sync.WaitGroup
+	codes     chan string
+	delivered chan struct{}
+	deliver   sync.Once
 }
 
 func newFlow(options Options) *flow {
@@ -96,31 +93,10 @@ func (f *flow) finish(final state) {
 	time.AfterFunc(30*time.Second, f.release)
 }
 
-// release lets the server stop once the final state has been observed.
+// release lets the server stop. The page releases it when it shows the
+// final state; finish releases it anyway if the page never asks.
 func (f *flow) release() {
 	f.deliver.Do(func() { close(f.delivered) })
-}
-
-// acknowledge records that either the browser page or `status --wait` read the
-// final state. Once both have seen it, the server stops immediately; if only
-// the browser has seen it, a short grace window lets a polling waiter catch up.
-func (f *flow) acknowledge(waiter bool) {
-	f.mu.Lock()
-	if waiter {
-		f.waiterDelivered = true
-	} else {
-		f.pageDelivered = true
-	}
-	both := f.pageDelivered && f.waiterDelivered
-	pageOnly := f.pageDelivered && !f.waiterDelivered
-	f.mu.Unlock()
-	if both {
-		f.release()
-		return
-	}
-	if pageOnly {
-		f.pageGrace.Do(func() { time.AfterFunc(10*time.Second, f.release) })
-	}
 }
 
 // run starts a step that talks to USC; Serve waits for it before exiting.

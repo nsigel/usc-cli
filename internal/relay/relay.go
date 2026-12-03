@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"regexp"
@@ -41,16 +42,21 @@ type message struct {
 }
 
 type channel struct {
+	// id names the channel in logs without revealing its name.
+	id     string
+	opened time.Time
 	owner  string
 	host   string
 	expiry *time.Timer
 	queue  chan *message
 	closed chan struct{}
 
-	mu      sync.Mutex
-	waiting map[string]*message
-	polling int
-	polled  time.Time
+	mu       sync.Mutex
+	waiting  map[string]*message
+	polling  int
+	polled   time.Time
+	requests int
+	timeouts int
 }
 
 func (c *channel) abandoned() bool {
@@ -67,14 +73,16 @@ func (c *channel) poll(change int) {
 }
 
 type relay struct {
+	log      *slog.Logger
 	mu       sync.Mutex
 	channels map[string]*channel
 	perHost  map[string]int
 }
 
-// Handler serves the relay under /relay/.
-func Handler() http.Handler {
-	r := &relay{channels: map[string]*channel{}, perHost: map[string]int{}}
+// Handler serves the relay under /relay/. It logs when each sign-in page
+// opens and closes, but never a channel's name, its owner, or its messages.
+func Handler(log *slog.Logger) http.Handler {
+	r := &relay{log: log, channels: map[string]*channel{}, perHost: map[string]int{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /relay/{channel}", r.register)
 	mux.HandleFunc("DELETE /relay/{channel}", r.owned(r.remove))
@@ -93,10 +101,12 @@ func (r *relay) find(name string) *channel {
 	return r.channels[name]
 }
 
-func (r *relay) drop(name string, found *channel) {
+// drop closes a channel. reason is closed when its owner closed it,
+// abandoned when its owner stopped asking for messages, or expired.
+func (r *relay) drop(name string, found *channel, reason string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.channels[name] == found {
+	current := r.channels[name] == found
+	if current {
 		delete(r.channels, name)
 		if r.perHost[found.host]--; r.perHost[found.host] <= 0 {
 			delete(r.perHost, found.host)
@@ -104,6 +114,15 @@ func (r *relay) drop(name string, found *channel) {
 		found.expiry.Stop()
 		close(found.closed)
 	}
+	r.mu.Unlock()
+	if !current {
+		return
+	}
+	found.mu.Lock()
+	requests, timeouts := found.requests, found.timeouts
+	found.mu.Unlock()
+	r.log.Info("sign-in page closed", "id", found.id, "reason", reason,
+		"seconds", int(time.Since(found.opened).Seconds()), "requests", requests, "timeouts", timeouts)
 }
 
 func bearer(request *http.Request) string {
@@ -129,7 +148,11 @@ func (r *relay) register(w http.ResponseWriter, request *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	id := make([]byte, 4)
+	_, _ = rand.Read(id)
 	created := &channel{
+		id:      hex.EncodeToString(id),
+		opened:  time.Now(),
 		owner:   owner,
 		host:    caller(request),
 		queue:   make(chan *message, maxQueued),
@@ -143,15 +166,23 @@ func (r *relay) register(w http.ResponseWriter, request *http.Request) {
 	if !taken && !full {
 		r.channels[name] = created
 		r.perHost[created.host]++
-		created.expiry = time.AfterFunc(lifetime, func() { r.drop(name, created) })
+		created.expiry = time.AfterFunc(lifetime, func() {
+			reason := "expired"
+			if created.abandoned() {
+				reason = "abandoned"
+			}
+			r.drop(name, created, reason)
+		})
 	}
 	r.mu.Unlock()
 	switch {
 	case taken:
 		http.Error(w, "conflict", http.StatusConflict)
 	case full:
+		r.log.Warn("sign-in page refused", "reason", "too many open")
 		http.Error(w, "too many sign-in pages are open", http.StatusTooManyRequests)
 	default:
+		r.log.Info("sign-in page opened", "id", created.id)
 		w.WriteHeader(http.StatusCreated)
 	}
 }
@@ -171,7 +202,7 @@ func (r *relay) owned(handle func(http.ResponseWriter, *http.Request, *channel))
 }
 
 func (r *relay) remove(w http.ResponseWriter, request *http.Request, found *channel) {
-	r.drop(request.PathValue("channel"), found)
+	r.drop(request.PathValue("channel"), found, "closed")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -215,7 +246,7 @@ func reply(w http.ResponseWriter, request *http.Request, found *channel) {
 func (r *relay) ask(w http.ResponseWriter, request *http.Request) {
 	found := r.find(request.PathValue("channel"))
 	if found != nil && found.abandoned() {
-		r.drop(request.PathValue("channel"), found)
+		r.drop(request.PathValue("channel"), found, "abandoned")
 		found = nil
 	}
 	if found == nil {
@@ -235,6 +266,7 @@ func (r *relay) ask(w http.ResponseWriter, request *http.Request) {
 	pending := &message{id: hex.EncodeToString(id), body: body, reply: make(chan []byte, 1)}
 	found.mu.Lock()
 	found.waiting[pending.id] = pending
+	found.requests++
 	found.mu.Unlock()
 	defer func() {
 		found.mu.Lock()
@@ -252,6 +284,9 @@ func (r *relay) ask(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write(answer)
 	case <-time.After(replyWait):
+		found.mu.Lock()
+		found.timeouts++
+		found.mu.Unlock()
 		http.Error(w, "timeout", http.StatusGatewayTimeout)
 	case <-found.closed:
 		http.Error(w, "not found", http.StatusNotFound)

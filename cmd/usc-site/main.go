@@ -9,7 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -29,11 +29,12 @@ func main() {
 	origin := flag.String("origin", "https://usc.sh", "public origin of the website")
 	flag.Parse()
 
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	files := os.DirFS(*directory)
 	mux := http.NewServeMux()
 	mux.Handle("/", site(files))
 	mux.Handle("GET /.well-known/search", search(files, *origin))
-	mux.Handle("/relay/", relay.Handler())
+	mux.Handle("/relay/", relay.Handler(logger))
 	mux.Handle(page.Path, http.StripPrefix(strings.TrimSuffix(page.Path, "/"), page.Handler()))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -55,8 +56,10 @@ func main() {
 		defer cancel()
 		_ = server.Shutdown(closing)
 	}()
+	logger.Info("serving", "address", *address)
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+		logger.Error("server stopped", "error", err.Error())
+		os.Exit(1)
 	}
 	<-drained
 }

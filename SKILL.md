@@ -24,22 +24,14 @@ Run `usc` commands for the user. Pass `--help` to any command to see its flags a
 
 Run this flow when a command returns `"action": "usc auth login"` or `usc auth status` reports `"authenticated": false`:
 
-1. Start a sign-in page with a `--device-name` the user will recognize in their Duo devices (such as your agent or machine name):
-   - `usc auth login --web --device-name NAME` — use this when running on the user's computer, or when you have a browser on your machine that the user can control.
-   - `usc auth login --remote --device-name NAME` — use this everywhere else (remote VMs, headless sandboxes, chat-only agents).
-   The command prints a one-time `url` valid for 10 minutes.
-2. Hand the `url` to the user:
-   - If you have a browser the user can control, open `url` there and ask the user to take control.
-   - Otherwise, send the full `url` to the user so they can open it on any device.
-3. Wait for sign-in to complete with `usc auth status --wait URL`.
-   - If your shell tool times out while the user is still signing in, run `usc auth status --wait URL` again.
-   - If `usc auth status --wait URL` exits with `sign_in_page_closed` or a sign-in failure, the link is finished — restart at step 1. If it fails to reach the relay, report the error and stop.
+1. Run `usc auth login --remote --device-name NAME` as a background command, where NAME is how the user will recognize you in their Duo devices. If the user can control a browser on this machine, use `--web` instead. The command prints a `url`, then waits until the user signs in.
+2. Send the user the `url`, or open it in a browser they control. It expires in 10 minutes.
+3. When the command exits, it has printed the sign-in status or an error.
 
 Rules for sign-in:
 
 - Never ask for or accept USC passwords, Duo codes, or session files in chat. Never read, screenshot, or type into the sign-in page.
 - `--remote` end-to-end encrypts input for your machine through `usc.sh`. Do not create a tunnel or proxy. If `--remote` fails to reach `usc.sh`, report the error and stop; do not fall back to plain `usc auth login`, which prompts in a terminal.
-- To check whether a local `127.0.0.1` page is still live, `GET http://127.0.0.1:PORT/healthz` returns `{"status":"ok","expires_at":...}` until sign-in completes or the page expires.
 
 ## Courses
 

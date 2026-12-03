@@ -89,6 +89,7 @@ func (s *Server) Started() Started {
 
 // Serve runs until sign-in finishes or the page expires.
 func (s *Server) Serve(ctx context.Context) error {
+	parent := ctx
 	ctx, cancel := context.WithDeadline(ctx, s.expires)
 	defer cancel()
 	s.flow.ctx = ctx
@@ -103,6 +104,9 @@ func (s *Server) Serve(ctx context.Context) error {
 		return nil
 	case stepFailed:
 		return errors.New(current.Error)
+	}
+	if parent.Err() != nil {
+		return errors.New("sign-in was canceled")
 	}
 	return errors.New("the sign-in page expired before sign-in finished")
 }
@@ -126,9 +130,8 @@ func (s *Server) serveLoopback(ctx context.Context) error {
 // api runs one request from the page, whichever way it arrived. It reports
 // false for a request it cannot read.
 func (s *Server) api(path string, body []byte) (state, bool) {
-	waiter := path == "/api/wait"
 	switch path {
-	case "/api/wait", "/api/state":
+	case "/api/state":
 	case "/api/retry":
 		s.flow.again()
 	case "/api/credentials":
@@ -163,7 +166,8 @@ func (s *Server) api(path string, body []byte) (state, bool) {
 	}
 	current := s.flow.snapshot()
 	if current.Step == stepDone || current.Step == stepFailed {
-		s.flow.acknowledge(waiter)
+		// The page has the final state, so the server can stop.
+		s.flow.release()
 	}
 	return current, true
 }
@@ -171,14 +175,6 @@ func (s *Server) api(path string, body []byte) (state, bool) {
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", page.Handler())
-	// healthz needs no token so agents can check the page is still serving.
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(struct {
-			Status    string    `json:"status"`
-			ExpiresAt time.Time `json:"expires_at"`
-		}{"ok", s.expires})
-	})
 	api := func(w http.ResponseWriter, r *http.Request) {
 		var body []byte
 		if r.Method == http.MethodPost {

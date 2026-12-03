@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/nsigel/usc-cli/auth"
-	"github.com/nsigel/usc-cli/internal/weblogin"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -29,11 +28,11 @@ func loginCommand() *cobra.Command {
 			"Duo TOTP device (named with --device-name) so later commands authenticate\n" +
 			"automatically. Subsequent sign-ins for the same NetID reuse the saved device.\n\n" +
 			"Browser sign-in (recommended for humans and required for chat agents):\n" +
-			"  --web     Start a local sign-in page on 127.0.0.1 (valid 10 minutes).\n" +
+			"  --web     Serve a local sign-in page on 127.0.0.1.\n" +
 			"            Use on your own machine or when the user can control a local browser.\n" +
-			"  --remote  Start an end-to-end encrypted sign-in page on usc.sh (valid 10 minutes).\n" +
+			"  --remote  Serve an end-to-end encrypted sign-in page on usc.sh.\n" +
 			"            Use when the user's browser cannot reach this machine.\n" +
-			"Then wait for completion with: usc auth status --wait URL\n\n" +
+			"Both print a url, then wait until sign-in finishes (up to 10 minutes).\n\n" +
 			"Terminal and CI sign-in (without --web or --remote):\n" +
 			"  In an interactive terminal, prompts for NetID, password, device name (unless\n" +
 			"  --device-name is passed), and Duo method to enroll a Duo device in one pass\n" +
@@ -42,12 +41,9 @@ func loginCommand() *cobra.Command {
 			"  --push-device or --bypass.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if serve, _ := cmd.Flags().GetBool("web-serve"); serve {
-				return serveWebLogin(cmd)
-			}
 			web, _ := cmd.Flags().GetBool("web")
 			if remote, _ := cmd.Flags().GetBool("remote"); web || remote {
-				return startWebLogin(cmd)
+				return webLogin(cmd)
 			}
 			options, err := signIn()
 			if err != nil {
@@ -136,11 +132,8 @@ func loginCommand() *cobra.Command {
 	cmd.Flags().Bool("mobile-code", false, "Add a Duo device using Duo Mobile codes")
 	cmd.Flags().String("push-device", "", "Add a Duo device using Duo Push on this device ID")
 	cmd.Flags().Bool("bypass", false, "Sign in with a bypass code instead of adding a Duo device")
-	cmd.Flags().Bool("web", false, "Print the URL of a local sign-in page and return")
-	cmd.Flags().Bool("remote", false, "Print a usc.sh sign-in link that opens on any device and return")
-	cmd.Flags().Bool("web-serve", false, "Serve the sign-in page in the foreground")
-	_ = cmd.Flags().MarkHidden("web-serve")
-	cmd.MarkFlagsMutuallyExclusive("mobile-code", "push-device", "sms-device", "bypass", "web", "web-serve")
+	cmd.Flags().Bool("web", false, "Serve a local sign-in page and wait for sign-in")
+	cmd.Flags().Bool("remote", false, "Serve a usc.sh sign-in page that opens on any device and wait for sign-in")
 	cmd.MarkFlagsMutuallyExclusive("mobile-code", "push-device", "sms-device", "bypass", "web", "remote")
 	return cmd
 }
@@ -152,15 +145,13 @@ type authStatus struct {
 }
 
 func statusCommand() *cobra.Command {
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:   "status",
 		Short: "Check the saved USC session and credentials",
 		Long: "Check whether the saved USC session is active and whether credentials are saved.\n\n" +
 			"If the session cookies have expired but a Duo TOTP device is saved, status\n" +
 			"refreshes the session automatically without prompting and exits with an error\n" +
-			"if USC or Duo rejects the saved credentials. With --wait URL, blocks until\n" +
-			"the sign-in page finishes and returns an error if the page closes or expires\n" +
-			"without completing sign-in.",
+			"if USC or Duo rejects the saved credentials.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			options, err := signIn()
@@ -171,23 +162,11 @@ func statusCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var waitErr error
-			if page, _ := cmd.Flags().GetString("wait"); page != "" {
-				waitErr = weblogin.Wait(cmd.Context(), page)
-				if waitErr != nil && !errors.Is(waitErr, weblogin.ErrPageClosed) {
-					return waitErr
-				}
-				if credentials, err = options.ResolveCredentials(); err != nil {
-					return err
-				}
-			}
 			_, err = auth.Open(cmd.Context(), signInProbe, auth.Options{SessionFile: options.SessionFile})
 			// When session cookies have expired and a reusable Duo TOTP device is saved,
 			// verify and refresh the session so status reflects whether commands will work.
-			// Never spend a bypass code during a status check, and skip refresh if --wait
-			// saw the sign-in page close without reporting completion.
+			// Never spend a bypass code during a status check.
 			if errors.Is(err, auth.ErrCredentialsRequired) &&
-				!errors.Is(waitErr, weblogin.ErrPageClosed) &&
 				credentials.Username != "" && credentials.Password != "" && credentials.DuoTOTPSecret != "" {
 				totp := credentials
 				totp.BypassCode = ""
@@ -197,14 +176,7 @@ func statusCommand() *cobra.Command {
 					SessionFile:     options.SessionFile,
 				})
 			}
-			if errors.Is(waitErr, weblogin.ErrPageClosed) {
-				if err != nil {
-					if errors.Is(err, auth.ErrCredentialsRequired) {
-						return waitErr
-					}
-					return err
-				}
-			} else if err != nil && !errors.Is(err, auth.ErrCredentialsRequired) {
+			if err != nil && !errors.Is(err, auth.ErrCredentialsRequired) {
 				return err
 			}
 			status := authStatus{
@@ -217,8 +189,6 @@ func statusCommand() *cobra.Command {
 			return writeJSON(cmd, status)
 		},
 	}
-	cmd.Flags().String("wait", "", "Wait for the sign-in page at this URL to finish")
-	return cmd
 }
 
 type logoutResult struct {
