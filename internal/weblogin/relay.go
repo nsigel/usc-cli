@@ -42,9 +42,7 @@ type relay struct {
 
 	// Each request carries its sender's name and a rising number, so a
 	// request the relay sends twice is answered once.
-	client string
-	sent   uint64
-	seen   map[string]uint64
+	seen map[string]uint64
 }
 
 func newRelay(base string, key []byte) (*relay, error) {
@@ -56,7 +54,7 @@ func newRelay(base string, key []byte) (*relay, error) {
 	if err != nil {
 		return nil, err
 	}
-	owner := make([]byte, 24)
+	owner := make([]byte, 16)
 	if _, err := rand.Read(owner); err != nil {
 		return nil, err
 	}
@@ -64,9 +62,8 @@ func newRelay(base string, key []byte) (*relay, error) {
 	return &relay{
 		base:    strings.TrimRight(base, "/"),
 		channel: hex.EncodeToString(name[:16]),
-		owner:   hex.EncodeToString(owner[:16]),
+		owner:   hex.EncodeToString(owner),
 		aead:    aead,
-		client:  hex.EncodeToString(owner[16:]),
 		seen:    map[string]uint64{},
 	}, nil
 }
@@ -87,37 +84,6 @@ func (r *relay) open(sealed, bound []byte) ([]byte, error) {
 		return nil, errors.New("message too short")
 	}
 	return r.aead.Open(nil, sealed[:r.aead.NonceSize()], sealed[r.aead.NonceSize():], bound)
-}
-
-// ask sends one request as the page would. A status other than 200 comes
-// back without a state.
-func (r *relay) ask(ctx context.Context, path string) (state, int, error) {
-	r.sent++
-	plain, err := json.Marshal(map[string]any{"client": r.client, "seq": r.sent, "path": path})
-	if err != nil {
-		return state{}, 0, err
-	}
-	sealed := r.seal(plain, requestLabel)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.base+"/relay/"+r.channel, bytes.NewReader(sealed))
-	if err != nil {
-		return state{}, 0, err
-	}
-	request.Header.Set("User-Agent", "usc-cli")
-	response, err := relayClient.Do(request)
-	if err != nil {
-		return state{}, 0, err
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(response.Body, maxMessage))
-	if err != nil || response.StatusCode != http.StatusOK {
-		return state{}, response.StatusCode, err
-	}
-	var current state
-	opened, err := r.open(answer, sealed[:r.aead.NonceSize()])
-	if err == nil {
-		err = json.Unmarshal(opened, &current)
-	}
-	return current, response.StatusCode, err
 }
 
 // send makes one call that only the process serving the sign-in may make.

@@ -67,6 +67,7 @@ us.azureauth.duosecurity.com
 api-22627695.duosecurity.com
 uw1.devicemanagement.duosecurity.com
 account.usc.edu
+shibboleth.usc.edu
 usc.sh
 ```
 
@@ -92,6 +93,7 @@ classes.usc.edu
 
 ```text
 usc.joinhandshake.com
+app.joinhandshake.com
 ```
 
 **`directory`**

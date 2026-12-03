@@ -1,59 +1,17 @@
 package cli
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
 	"net/url"
 	"os"
-	"os/exec"
 
 	"github.com/nsigel/usc-cli/auth"
 	"github.com/nsigel/usc-cli/internal/weblogin"
 	"github.com/spf13/cobra"
 )
 
-// startWebLogin leaves the sign-in page running in a detached process so the
-// command can return its URL at once.
-func startWebLogin(cmd *cobra.Command) error {
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	name, _ := cmd.Flags().GetString("device-name")
-	arguments := []string{"auth", "login", "--web-serve", "--compact", "--device-name", name}
-	if remote, _ := cmd.Flags().GetBool("remote"); remote {
-		arguments = append(arguments, "--remote")
-	}
-	server := exec.Command(executable, arguments...)
-	server.SysProcAttr = detached()
-	var problem bytes.Buffer
-	server.Stderr = &problem
-	output, err := server.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := server.Start(); err != nil {
-		return err
-	}
-	var started weblogin.Started
-	if err := json.NewDecoder(output).Decode(&started); err != nil {
-		_ = server.Wait()
-		var reported struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(problem.Bytes(), &reported) == nil && reported.Error != "" {
-			return errors.New(reported.Error)
-		}
-		return errors.New("could not start the sign-in page")
-	}
-	if err := server.Process.Release(); err != nil {
-		return err
-	}
-	return writeJSON(cmd, started)
-}
-
-func serveWebLogin(cmd *cobra.Command) error {
+// webLogin prints the sign-in page's URL, then serves the page until sign-in
+// finishes, fails, or expires.
+func webLogin(cmd *cobra.Command) error {
 	files, err := signIn()
 	if err != nil {
 		return err
@@ -78,5 +36,12 @@ func serveWebLogin(cmd *cobra.Command) error {
 	if err := writeJSON(cmd, server.Started()); err != nil {
 		return err
 	}
-	return server.Serve(cmd.Context())
+	if err := server.Serve(cmd.Context()); err != nil {
+		return err
+	}
+	credentials, err := files.ResolveCredentials()
+	if err != nil {
+		return err
+	}
+	return writeJSON(cmd, authStatus{Authenticated: true, CredentialsSaved: credentials.Complete(), DuoDeviceID: credentials.DuoDeviceID})
 }

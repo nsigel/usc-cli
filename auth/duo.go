@@ -60,35 +60,48 @@ func (a *authenticator) duo(ctx context.Context, current *page, credentials Cred
 		a.duoPasscode = ""
 	} else if credentials.DuoTOTPSecret != "" {
 		factor = "mobile_otp"
-		now := time.Now()
-		step := now.Unix() / 30
-		if a.lastTOTPStep != 0 && step <= a.lastTOTPStep {
-			wait := time.Until(time.Unix((a.lastTOTPStep+1)*30, 0).Add(500 * time.Millisecond))
-			if wait > 0 {
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-time.After(wait):
-				}
-			}
-			now = time.Now()
-			step = now.Unix() / 30
-		}
 		var err error
-		code, err = duoTOTP(credentials.DuoTOTPSecret, now)
-		if err != nil {
+		if code, err = a.totpCode(ctx, credentials.DuoTOTPSecret); err != nil {
 			return nil, err
 		}
-		a.lastTOTPStep = step
 	}
 	if code == "" {
 		return nil, &DuoMethodsRequired{Methods: a.duoFactors}
 	}
 	oidcCode, err := a.duoSubmitPasscode(ctx, prompt, factor, code)
+	// Duo accepts each code once, so another usc process may have just used
+	// this one. The saved device's next code works.
+	if errors.Is(err, ErrDuoPasscodeRejected) && a.requestDuoPasscode == nil && credentials.DuoTOTPSecret != "" {
+		if code, err = a.totpCode(ctx, credentials.DuoTOTPSecret); err == nil {
+			oidcCode, err = a.duoSubmitPasscode(ctx, prompt, factor, code)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	return a.duoFinalize(ctx, prompt, oidcCode)
+}
+
+// totpCode returns the saved device's code, waiting for the next one if this
+// process already used the current one.
+func (a *authenticator) totpCode(ctx context.Context, secret string) (string, error) {
+	now := time.Now()
+	step := now.Unix() / 30
+	if step <= a.lastTOTPStep {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Until(time.Unix((a.lastTOTPStep+1)*30, 0).Add(500 * time.Millisecond))):
+		}
+		now = time.Now()
+		step = now.Unix() / 30
+	}
+	code, err := duoTOTP(secret, now)
+	if err != nil {
+		return "", err
+	}
+	a.lastTOTPStep = step
+	return code, nil
 }
 
 func (a *authenticator) duoPreflight(ctx context.Context, prompt duoPrompt) error {
