@@ -16,7 +16,8 @@ type Options struct {
 
 	CredentialsFile string
 
-	SessionFile string
+	SessionFile  string
+	SessionStore SessionStore
 }
 
 func (o Options) ResolveCredentials() (Credentials, error) {
@@ -81,6 +82,7 @@ func Open(ctx context.Context, name Site, options Options) (*Session, error) {
 		response.Body.Close()
 	}
 	if err != nil {
+		session.Close()
 		return nil, ForSite(name, err)
 	}
 	return session, nil

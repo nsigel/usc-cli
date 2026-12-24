@@ -21,7 +21,7 @@ The import path of each package is `github.com/nsigel/usc-cli/` and the package 
 | `libcal` | `NewPublic()` for schedules, `Open(auth.Options)` for booking |
 | `mobileorder` | `Open(ctx, auth.Options)` for authenticated calls; `New().USC(ctx)` for public campus information |
 | `classes` | `New()` |
-| `auth` | `Options`, `Open(ctx, auth.Site, Options)` for a raw SSO session, `SiteError` |
+| `auth` | `Options`, `Open(ctx, auth.Site, Options)` for a raw SSO session, `SessionStore`, `SiteError`, Duo device management |
 | `usc` (the module root) | `SkillMD`, `CredentialsPath()`, `SessionPath()` |
 
 ## Sign in
@@ -41,15 +41,30 @@ client, err := brightspace.Open(ctx, options)
 courses, err := client.Courses(ctx)
 ```
 
-By default, the client keeps session cookies in memory and signs in on each run. To reuse sessions across runs, give the client a session file that your program owns:
+By default, the client keeps session cookies in memory and signs in on each run. To reuse sessions across runs, set either `SessionFile` or `SessionStore` (never both):
 
 ```go
 options.SessionFile = "/var/lib/myapp/usc-session.json"
+
+// or provide a custom SessionStore
+options.SessionStore = myStore
 ```
 
+- `SessionStore` implements `Load() ([]auth.StoredCookie, error)` and `Save([]auth.StoredCookie) error`. `Load` must return `auth.ErrSessionNotFound` when no session is saved.
+- `auth.FileSessionStore{Path: path}` uses the same private file format as `SessionFile`, and `auth.LoadStoredCookies(path)` reads cookies from a saved session file.
 - Do not share `usc`'s own `session.json`.
-- Give each concurrent process its own session file; clients are sequential and the last write wins.
+- Give each concurrent user or process its own session file or `SessionStore`.
+- Call `session.Close()` when you discard a cached `*auth.Session` to release idle HTTP connections.
 - The library never prompts and never reads environment variables.
+
+## Duo devices
+
+The `auth` package manages Duo Mobile devices for an account through USC's Duo device management portal:
+
+- `auth.ListDuoDevices(ctx, options)` lists enrolled phones and WebAuthn credentials.
+- `auth.CreateDuoDevice(ctx, options)` enrolls and activates a new TOTP device. If `CredentialsFile` is empty, store the returned `DuoDevice.Secret` and `DuoDevice.ID` yourself.
+- `auth.RenameDuoDevice(ctx, options, id, name)` renames a phone or TOTP device.
+- `auth.DeleteDuoDevice(ctx, options, id)` deletes a phone or TOTP device.
 
 ## Errors
 
@@ -65,6 +80,7 @@ Each sign-in failure is wrapped in an `*auth.SiteError` identifying the site. Us
 | `auth.ErrDuoPushRejected` | The user did not approve the Duo push |
 | `auth.ErrDuoPushTimedOut` | The Duo push was not approved within 90 seconds; also matches `auth.ErrDuoPushRejected` |
 | `auth.ErrSessionInvalid` | The site ended the session after the client opened |
+| `auth.ErrSessionNotFound` | No saved session exists in `SessionStore` or `LoadStoredCookies` |
 
 A rejected password or bypass code is only sent once; if it came from `CredentialsFile`, the client removes it from that file.
 

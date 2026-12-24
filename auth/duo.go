@@ -2,16 +2,25 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	http "github.com/saucesteals/fhttp"
 )
+
+var duoTOTPSteps = struct {
+	mu   sync.Mutex
+	last map[[sha256.Size]byte]int64
+}{
+	last: make(map[[sha256.Size]byte]int64),
+}
 
 type duoPrompt struct {
 	page       *page
@@ -48,6 +57,7 @@ func (a *authenticator) duo(ctx context.Context, current *page, credentials Cred
 		return a.duoFinalize(ctx, prompt, code)
 	}
 	factor, code := "bypass_code", credentials.BypassCode
+	usedTOTP := false
 	if a.requestDuoPasscode != nil {
 		var err error
 		code, err = a.requestDuoPasscode()
@@ -60,6 +70,7 @@ func (a *authenticator) duo(ctx context.Context, current *page, credentials Cred
 		a.duoPasscode = ""
 	} else if credentials.DuoTOTPSecret != "" {
 		factor = "mobile_otp"
+		usedTOTP = true
 		var err error
 		if code, err = a.totpCode(ctx, credentials.DuoTOTPSecret); err != nil {
 			return nil, err
@@ -69,9 +80,9 @@ func (a *authenticator) duo(ctx context.Context, current *page, credentials Cred
 		return nil, &DuoMethodsRequired{Methods: a.duoFactors}
 	}
 	oidcCode, err := a.duoSubmitPasscode(ctx, prompt, factor, code)
-	// Duo accepts each code once, so another usc process may have just used
+	// Duo accepts each code once, so another process may have just used
 	// this one. The saved device's next code works.
-	if errors.Is(err, ErrDuoPasscodeRejected) && a.requestDuoPasscode == nil && credentials.DuoTOTPSecret != "" {
+	if usedTOTP && errors.Is(err, ErrDuoPasscodeRejected) {
 		if code, err = a.totpCode(ctx, credentials.DuoTOTPSecret); err == nil {
 			oidcCode, err = a.duoSubmitPasscode(ctx, prompt, factor, code)
 		}
@@ -82,26 +93,39 @@ func (a *authenticator) duo(ctx context.Context, current *page, credentials Cred
 	return a.duoFinalize(ctx, prompt, oidcCode)
 }
 
-// totpCode returns the saved device's code, waiting for the next one if this
-// process already used the current one.
+// totpCode returns the saved device's code, waiting for the next 30-second
+// window if this process already used the current one for the same secret.
 func (a *authenticator) totpCode(ctx context.Context, secret string) (string, error) {
-	now := time.Now()
-	step := now.Unix() / 30
-	if step <= a.lastTOTPStep {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(time.Until(time.Unix((a.lastTOTPStep+1)*30, 0).Add(500 * time.Millisecond))):
-		}
-		now = time.Now()
-		step = now.Unix() / 30
-	}
-	code, err := duoTOTP(secret, now)
-	if err != nil {
+	if _, err := duoTOTP(secret, time.Now()); err != nil {
 		return "", err
 	}
-	a.lastTOTPStep = step
-	return code, nil
+	key := sha256.Sum256([]byte(normalizeTOTPSecret(secret)))
+	for {
+		now := time.Now()
+		step := now.Unix() / 30
+
+		duoTOTPSteps.mu.Lock()
+		last := duoTOTPSteps.last[key]
+		if step > last {
+			duoTOTPSteps.last[key] = step
+			duoTOTPSteps.mu.Unlock()
+			return duoTOTP(secret, now)
+		}
+		waitUntil := time.Unix((last+1)*30, 0).Add(500 * time.Millisecond)
+		duoTOTPSteps.mu.Unlock()
+
+		wait := time.Until(waitUntil)
+		if wait <= 0 {
+			continue
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func (a *authenticator) duoPreflight(ctx context.Context, prompt duoPrompt) error {

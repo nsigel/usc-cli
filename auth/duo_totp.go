@@ -11,8 +11,12 @@ import (
 	"time"
 )
 
+func normalizeTOTPSecret(secret string) string {
+	return strings.TrimRight(strings.ToUpper(strings.TrimSpace(secret)), "=")
+}
+
 func duoTOTP(secret string, now time.Time) (string, error) {
-	encoded := strings.TrimRight(strings.ToUpper(strings.TrimSpace(secret)), "=")
+	encoded := normalizeTOTPSecret(secret)
 	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(encoded)
 	if err != nil || len(key) == 0 {
 		return "", errors.New("Duo TOTP secret must be nonempty Base32")

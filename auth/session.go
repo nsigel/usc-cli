@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	http "github.com/saucesteals/fhttp"
@@ -27,6 +27,16 @@ type savedSession struct {
 	Cookies []StoredCookie `json:"cookies"`
 }
 
+// LoadStoredCookies reads the cookies in a saved session file. A missing file
+// returns ErrSessionNotFound.
+func LoadStoredCookies(path string) ([]StoredCookie, error) {
+	session, err := readSession(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrSessionNotFound
+	}
+	return session.Cookies, err
+}
+
 func readSession(name string) (savedSession, error) {
 	var session savedSession
 	data, err := os.ReadFile(name)
@@ -43,6 +53,7 @@ func readSession(name string) (savedSession, error) {
 }
 
 type sessionJar struct {
+	mu      sync.Mutex
 	inner   *cookiejar.Jar
 	entries map[string]StoredCookie
 }
@@ -56,10 +67,14 @@ func newSessionJar() (*sessionJar, error) {
 }
 
 func (j *sessionJar) Cookies(url *url.URL) []*http.Cookie {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	return j.inner.Cookies(url)
 }
 
 func (j *sessionJar) SetCookies(source *url.URL, cookies []*http.Cookie) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.inner.SetCookies(source, cookies)
 	for _, cookie := range cookies {
 		if cookie == nil || cookie.Name == "" {
@@ -81,18 +96,27 @@ func (j *sessionJar) SetCookies(source *url.URL, cookies []*http.Cookie) {
 }
 
 func (j *sessionJar) snapshot() []StoredCookie {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	cookies := make([]StoredCookie, 0, len(j.entries))
 	for _, cookie := range j.entries {
 		if !expired(cookie.Cookie) {
-			cookies = append(cookies, cookie)
+			cookies = append(cookies, StoredCookie{
+				SetBy:  cookie.SetBy,
+				Cookie: cloneCookie(&cookie.Cookie),
+			})
 		}
 	}
+	sortStoredCookies(cookies)
+	return cookies
+}
+
+func sortStoredCookies(cookies []StoredCookie) {
 	sort.Slice(cookies, func(i, j int) bool {
 		left := cookies[i].SetBy + "\x00" + cookies[i].Cookie.Name
 		right := cookies[j].SetBy + "\x00" + cookies[j].Cookie.Name
 		return left < right
 	})
-	return cookies
 }
 
 func expired(cookie http.Cookie) bool {
@@ -131,15 +155,42 @@ func cloneCookie(cookie *http.Cookie) http.Cookie {
 	return clone
 }
 
-func loadSession(name string, jar *sessionJar, ignoredDomains []string) error {
-	session, err := readSession(name)
-	if errors.Is(err, os.ErrNotExist) {
+// SessionStore persists one user's cookies. Load returns ErrSessionNotFound
+// when no session exists. Implementations must not log cookie values.
+type SessionStore interface {
+	Load() ([]StoredCookie, error)
+	Save([]StoredCookie) error
+}
+
+// FileSessionStore uses the same private, versioned file as SessionFile.
+type FileSessionStore struct {
+	Path string
+}
+
+// Load restores the stored cookies, or returns ErrSessionNotFound when the
+// file does not exist.
+func (store FileSessionStore) Load() ([]StoredCookie, error) {
+	return LoadStoredCookies(store.Path)
+}
+
+// Save writes cookies using the private, versioned session file format.
+func (store FileSessionStore) Save(cookies []StoredCookie) error {
+	data, err := json.MarshalIndent(savedSession{Version: sessionVersion, Cookies: cookies}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writePrivateFile(store.Path, append(data, '\n'))
+}
+
+func loadStoredSession(store SessionStore, jar *sessionJar, ignoredDomains []string) error {
+	cookies, err := store.Load()
+	if errors.Is(err, ErrSessionNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	for _, entry := range session.Cookies {
+	for _, entry := range cookies {
 		if cookieMatchesDomains(entry, ignoredDomains) {
 			continue
 		}
@@ -147,37 +198,10 @@ func loadSession(name string, jar *sessionJar, ignoredDomains []string) error {
 		if err != nil || source.Scheme != "https" || source.Host == "" {
 			return errors.New("invalid cookie source in session")
 		}
-		jar.SetCookies(source, []*http.Cookie{&entry.Cookie})
+		cookie := cloneCookie(&entry.Cookie)
+		jar.SetCookies(source, []*http.Cookie{&cookie})
 	}
 	return nil
-}
-
-func saveSessionReplacingDomains(name string, jar *sessionJar, domains, preserve []string) error {
-	onDisk, err := newSessionJar()
-	if err != nil {
-		return err
-	}
-	if err := loadSession(name, onDisk, nil); err != nil {
-		return err
-	}
-	preserved := func(entry StoredCookie) bool {
-		return cookieMatchesDomains(entry, domains) && slices.Contains(preserve, entry.Cookie.Name)
-	}
-	merged, err := newSessionJar()
-	if err != nil {
-		return err
-	}
-	for key, entry := range onDisk.entries {
-		if preserved(entry) {
-			merged.entries[key] = entry
-		}
-	}
-	for key, entry := range jar.entries {
-		if !preserved(entry) {
-			merged.entries[key] = entry
-		}
-	}
-	return saveSession(name, merged)
 }
 
 func cookieMatchesDomains(entry StoredCookie, domains []string) bool {
@@ -200,12 +224,4 @@ func hostMatchesDomains(host string, domains []string) bool {
 		}
 	}
 	return false
-}
-
-func saveSession(name string, jar *sessionJar) error {
-	data, err := json.MarshalIndent(savedSession{Version: sessionVersion, Cookies: jar.snapshot()}, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writePrivateFile(name, append(data, '\n'))
 }

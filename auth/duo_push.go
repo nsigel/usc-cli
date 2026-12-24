@@ -16,7 +16,7 @@ type DuoMethod struct {
 type DuoMethodsRequired struct{ Methods []DuoMethod }
 
 func (e *DuoMethodsRequired) Error() string {
-	return "Choose an available Duo method to authorize device creation"
+	return "choose an available Duo method to continue"
 }
 func (e *DuoMethodsRequired) ErrorCode() string { return "duo_method_required" }
 func (e *DuoMethodsRequired) Unwrap() error     { return ErrCredentialsRequired }
