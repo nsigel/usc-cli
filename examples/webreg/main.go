@@ -23,6 +23,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer client.Close()
 	terms, err := client.Terms(ctx)
 	if err != nil {
 		log.Fatal(err)

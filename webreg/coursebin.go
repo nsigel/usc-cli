@@ -6,13 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nsigel/usc-cli/internal/dom"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nsigel/usc-cli/internal/dom"
+	http "github.com/saucesteals/fhttp"
+	"golang.org/x/net/html"
 )
 
+// CourseBin is a term's myCourseBin: courses the student is planning or
+// registered in, each section with its schedule/registration state.
 type CourseBin struct {
 	Term               string   `json:"term"`
 	RegisteredSections int      `json:"registered_sections"`
@@ -21,8 +26,9 @@ type CourseBin struct {
 	Courses            []Course `json:"courses"`
 }
 
+// CourseBin reads a term's course bin.
 func (c *Client) CourseBin(ctx context.Context, term string) (*CourseBin, error) {
-	if err := c.SelectTerm(ctx, term); err != nil {
+	if err := c.useTerm(ctx, term); err != nil {
 		return nil, err
 	}
 	data, err := c.page(ctx, "/CourseBin", "/Departments")
@@ -30,7 +36,12 @@ func (c *Client) CourseBin(ctx context.Context, term string) (*CourseBin, error)
 		return nil, err
 	}
 	document := dom.Parse(data)
-	bin := &CourseBin{Term: term, Courses: parseCourses(document)}
+	c.rememberRequestToken(document)
+	courses, err := parseCourses(document)
+	if err != nil {
+		return nil, err
+	}
+	bin := &CourseBin{Term: term, Courses: courses}
 	if status := dom.FindFirst(document, dom.Class("span", "mycbstat")); status != nil {
 		counts := dom.FindAll(status, dom.Class("span", "courseBinStat"))
 		if len(counts) == 2 {
@@ -44,7 +55,9 @@ func (c *Client) CourseBin(ctx context.Context, term string) (*CourseBin, error)
 	return bin, nil
 }
 
-func (b *CourseBin) Section(id int) (*Section, error) {
+// Section returns the course-bin section with id, or an error if it is not
+// in the bin.
+func (b *CourseBin) Section(id string) (*Section, error) {
 	for courseIndex := range b.Courses {
 		for sectionIndex := range b.Courses[courseIndex].Sections {
 			if section := &b.Courses[courseIndex].Sections[sectionIndex]; section.ID == id {
@@ -52,47 +65,69 @@ func (b *CourseBin) Section(id int) (*Section, error) {
 			}
 		}
 	}
-	return nil, fmt.Errorf("section %d is not in the %s course bin", id, b.Term)
+	return nil, fmt.Errorf("section %s is not in the %s course bin", id, b.Term)
 }
 
-func (c *Client) Add(ctx context.Context, term string, sectionID int) error {
-	if err := c.SelectTerm(ctx, term); err != nil {
+// Add places a section in the course bin. It does not register; schedule the
+// section and submit checkout to register.
+func (c *Client) Add(ctx context.Context, term string, sectionID string) error {
+	if err := c.useTerm(ctx, term); err != nil {
 		return err
 	}
-	token, err := c.token(ctx)
-	if err != nil {
+	add := func() error {
+		token, err := c.token(ctx)
+		if err != nil {
+			return err
+		}
+		form := url.Values{"submit": {"Add"}, tokenField: {token}, "X-Requested-With": {"XMLHttpRequest"}}
+		_, err = c.postAJAX(ctx, sectionPath(term, sectionID, "add"), form, "/Courses")
 		return err
 	}
-	form := url.Values{"submit": {"Add"}, tokenField: {token}, "X-Requested-With": {"XMLHttpRequest"}}
-	_, err = c.postAJAX(ctx, sectionPath(term, sectionID, "add"), form, "/Courses")
+	err := add()
+	var rejected *Error
+	if errors.As(err, &rejected) && rejected.Status == http.StatusBadRequest {
+		// ASP.NET Core answers a token it no longer accepts with 400.
+		c.requestVerificationToken = ""
+		err = add()
+	}
 	return err
 }
 
-func (c *Client) Schedule(ctx context.Context, term string, sectionID int) error {
+// Schedule marks a course-bin section to be registered at checkout, or keeps
+// a registered section from being dropped.
+func (c *Client) Schedule(ctx context.Context, term string, sectionID string) error {
 	return c.sectionAction(ctx, term, sectionID, "schedule")
 }
 
-func (c *Client) Unschedule(ctx context.Context, term string, sectionID int) error {
+// Unschedule removes a section from the planned schedule. A registered
+// section that is unscheduled is dropped when checkout is submitted.
+func (c *Client) Unschedule(ctx context.Context, term string, sectionID string) error {
 	return c.sectionAction(ctx, term, sectionID, "un-schedule")
 }
 
-func (c *Client) Remove(ctx context.Context, term string, sectionID int) error {
+// Remove deletes an unscheduled, unregistered section from the course bin.
+func (c *Client) Remove(ctx context.Context, term string, sectionID string) error {
 	return c.sectionAction(ctx, term, sectionID, "remove")
 }
 
-func (c *Client) sectionAction(ctx context.Context, term string, sectionID int, action string) error {
-	if err := c.SelectTerm(ctx, term); err != nil {
+func (c *Client) sectionAction(ctx context.Context, term string, sectionID string, action string) error {
+	if err := c.useTerm(ctx, term); err != nil {
 		return err
 	}
 	_, err := c.postAJAX(ctx, sectionPath(term, sectionID, action), url.Values{"X-Requested-With": {"XMLHttpRequest"}}, "/CourseBin")
 	return err
 }
 
-func sectionPath(term string, sectionID int, action string) string {
-	return "/api/section/" + url.PathEscape(term) + "/" + strconv.Itoa(sectionID) + "/" + action
+func sectionPath(term string, sectionID string, action string) string {
+	return "/api/section/" + url.PathEscape(term) + "/" + url.PathEscape(sectionID) + "/" + action
 }
 
-func (c *Client) SetGradeOption(ctx context.Context, term string, sectionID int, code string) (string, error) {
+// SetGradeOption changes a course-bin section's grade option to code, one of
+// the section's GradeOption.Choices (for example L, PN, or V). Unregistered
+// sections change immediately; registered sections submit a change request
+// that takes effect when checkout is submitted. It returns WebReg's response,
+// such as "Updated-PN".
+func (c *Client) SetGradeOption(ctx context.Context, term string, sectionID string, code string) (string, error) {
 	bin, err := c.CourseBin(ctx, term)
 	if err != nil {
 		return "", err
@@ -103,7 +138,7 @@ func (c *Client) SetGradeOption(ctx context.Context, term string, sectionID int,
 	}
 	option := section.GradeOption
 	if option == nil || option.path == "" || option.field == "" {
-		return "", fmt.Errorf("section %d has no changeable grade option", sectionID)
+		return "", fmt.Errorf("section %s has no changeable grade option", sectionID)
 	}
 	valid := false
 	for _, choice := range option.Choices {
@@ -113,7 +148,7 @@ func (c *Client) SetGradeOption(ctx context.Context, term string, sectionID int,
 		}
 	}
 	if !valid {
-		return "", fmt.Errorf("grade option %q is not offered for section %d", code, sectionID)
+		return "", fmt.Errorf("grade option %q is not offered for section %s", code, sectionID)
 	}
 	form := url.Values{option.field: {code}, tokenField: {option.token}, "X-Requested-With": {"XMLHttpRequest"}}
 	data, err := c.postAJAX(ctx, option.path, form, "/CourseBin")
@@ -124,20 +159,36 @@ func (c *Client) SetGradeOption(ctx context.Context, term string, sectionID int,
 }
 
 func (c *Client) token(ctx context.Context) (string, error) {
+	if c.requestVerificationToken != "" {
+		return c.requestVerificationToken, nil
+	}
 	for _, path := range []string{"/CourseBin", "/Checkout"} {
 		data, err := c.page(ctx, path, "/Departments")
 		if err != nil {
 			return "", err
 		}
-		if token := requestToken(dom.Parse(data)); token != "" {
-			return token, nil
+		if c.rememberRequestToken(dom.Parse(data)) {
+			return c.requestVerificationToken, nil
 		}
 	}
 	return "", errors.New("WebReg did not provide a request verification token")
 }
 
+func (c *Client) rememberRequestToken(document *html.Node) bool {
+	token := requestToken(document)
+	if token == "" {
+		return false
+	}
+	c.requestVerificationToken = token
+	return true
+}
+
+// calendarDataMarker precedes the events embedded in the calendar page's
+// scheduler widget configuration.
 const calendarDataMarker = `"data":{"Data":`
 
+// CalendarEvent is one meeting or blocked time on myCalendar. Status is
+// Scheduled, Registered, Blocked, or Conflicted.
 type CalendarEvent struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
@@ -147,8 +198,10 @@ type CalendarEvent struct {
 	End       time.Time `json:"end"`
 }
 
+// Calendar returns a term's weekly calendar of scheduled, registered, and
+// conflicting meetings. Dates are a representative week, not term dates.
 func (c *Client) Calendar(ctx context.Context, term string) ([]CalendarEvent, error) {
-	if err := c.SelectTerm(ctx, term); err != nil {
+	if err := c.useTerm(ctx, term); err != nil {
 		return nil, err
 	}
 	data, err := c.page(ctx, "/Calendar", "/CourseBin")

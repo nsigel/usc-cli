@@ -84,6 +84,15 @@ Each sign-in failure is wrapped in an `*auth.SiteError` identifying the site. Us
 
 A rejected password, mobile passcode, or bypass code is only sent once; if a rejected password or bypass code came from `CredentialsFile`, the client removes it from that file.
 
+## WebReg
+
+`webreg` shares `classes.CourseCode`, `classes.Meeting` (with room `Location`), `classes.Instructor`, and five-digit section ID strings with `classes`.
+
+- Use `ProgramCourses(ctx, term, prefix)` and `Course(ctx, term, code)` to read catalog pages, and `CourseBin(ctx, term)` to read `myCourseBin`.
+- Preview pending registrations and drops with `Checkout(ctx, term)` and submit that preview with `Submit(ctx, preview)`. `Submit` re-reads checkout and returns `webreg.ErrCheckoutChanged` without submitting if pending changes differ from the preview. `SubmitWithoutRereading(ctx, preview)` skips the second read when you just called `Checkout` on the same client.
+- Rejected WebReg requests return `*webreg.Error`, which includes `RedirectPath` (without query parameters) when WebReg redirects a request to another page such as `/Acknowledgement`.
+- Call `client.Close()` when discarding a `webreg.Client` to close idle HTTP connections.
+
 ## Mobile ordering
 
 **Warning:** `mobileorder.ContinueOrder` can charge the user.
