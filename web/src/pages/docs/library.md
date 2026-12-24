@@ -51,10 +51,11 @@ options.SessionStore = myStore
 ```
 
 - `SessionStore` implements `Load() ([]auth.StoredCookie, error)` and `Save([]auth.StoredCookie) error`. `Load` must return `auth.ErrSessionNotFound` when no session is saved.
-- `auth.FileSessionStore{Path: path}` uses the same private file format as `SessionFile`, and `auth.LoadStoredCookies(path)` reads cookies from a saved session file.
+- `auth.FileSessionStore{Path: path}` uses the same private file format as `SessionFile`, and `auth.LoadStoredCookies(path)` reads cookies from a saved session file (returning `auth.ErrSessionNotFound` when absent).
+- LibCal checkout recovery derives its file path from `SessionFile`, so use `SessionFile` when you need file-backed LibCal checkout recovery.
 - Do not share `usc`'s own `session.json`.
 - Give each concurrent user or process its own session file or `SessionStore`.
-- Call `session.Close()` when you discard a cached `*auth.Session` to release idle HTTP connections.
+- Call `session.Close()` when you discard a cached `*auth.Session` opened with `auth.Open` or `auth.OpenSession` to release idle HTTP connections.
 - The library never prompts and never reads environment variables.
 
 ## Duo devices
@@ -80,9 +81,8 @@ Each sign-in failure is wrapped in an `*auth.SiteError` identifying the site. Us
 | `auth.ErrDuoPushRejected` | The user did not approve the Duo push |
 | `auth.ErrDuoPushTimedOut` | The Duo push was not approved within 90 seconds; also matches `auth.ErrDuoPushRejected` |
 | `auth.ErrSessionInvalid` | The site ended the session after the client opened |
-| `auth.ErrSessionNotFound` | No saved session exists in `SessionStore` or `LoadStoredCookies` |
 
-A rejected password or bypass code is only sent once; if it came from `CredentialsFile`, the client removes it from that file.
+A rejected password, mobile passcode, or bypass code is only sent once; if a rejected password or bypass code came from `CredentialsFile`, the client removes it from that file.
 
 ## Mobile ordering
 

@@ -103,6 +103,10 @@ func (s *Session) save() error {
 		cookies = slices.DeleteFunc(cookies, preserved)
 		for _, entry := range previous {
 			if preserved(entry) && !expired(entry.Cookie) {
+				source, err := url.ParseRequestURI(entry.SetBy)
+				if err != nil || source.Scheme != "https" || source.Host == "" {
+					return errors.New("invalid cookie source in session")
+				}
 				cookies = append(cookies, entry)
 			}
 		}

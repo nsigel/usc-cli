@@ -56,7 +56,10 @@ type duoPortalData struct {
 	} `json:"webauthn_credentials"`
 }
 
-var duoActivationHost = regexp.MustCompile(`^api-[a-zA-Z0-9]+\.duosecurity\.com$`)
+var (
+	ErrDuoDeviceNotFound = errors.New("Duo device not found")
+	duoActivationHost    = regexp.MustCompile(`^api-[a-zA-Z0-9]+\.duosecurity\.com$`)
+)
 
 func ListDuoDevices(ctx context.Context, options Options) ([]DuoDeviceInfo, error) {
 	s, err := OpenSession(options, CookiePolicy{})
@@ -377,7 +380,7 @@ func RenameDuoDevice(ctx context.Context, options Options, id, name string) (*Du
 				return nil, errors.New("WebAuthn credentials must be renamed in USC Duo device management")
 			}
 		}
-		return nil, fmt.Errorf("no Duo phone or TOTP device has ID %s", id)
+		return nil, fmt.Errorf("%w: no Duo phone or TOTP device has ID %s", ErrDuoDeviceNotFound, id)
 	}
 	if err := renameDuoPhone(ctx, s, base, portal.XSRF, id, name); err != nil {
 		return nil, err
