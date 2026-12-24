@@ -33,6 +33,7 @@ func (c *Client) Terms(ctx context.Context) ([]Term, error) {
 	if len(terms) == 0 {
 		return nil, errors.New("WebReg terms page listed no terms")
 	}
+	c.activeTerm = ""
 	for _, term := range terms {
 		if term.Active {
 			c.activeTerm = term.Code
@@ -93,7 +94,7 @@ func (c *Client) Programs(ctx context.Context, term string) ([]School, error) {
 			for child := node.FirstChild; child != nil; child = child.NextSibling {
 				if child.Type == html.ElementNode {
 					if id := dom.Attr(child, "id"); id != "" {
-						if _, wanted := bodiesByID[id]; wanted {
+						if existing, wanted := bodiesByID[id]; wanted && existing == nil {
 							bodiesByID[id] = child
 						}
 					}
@@ -141,6 +142,14 @@ func (c *Client) ProgramCourses(ctx context.Context, term, programPrefix string)
 // Course returns one course in a term with its sections, each reporting
 // whether it is already in the course bin.
 func (c *Client) Course(ctx context.Context, term string, code classes.CourseCode) (Course, error) {
+	code = classes.CourseCode{
+		Prefix:   strings.ToUpper(strings.TrimSpace(code.Prefix)),
+		Number:   strings.TrimSpace(code.Number),
+		Sequence: strings.ToUpper(strings.TrimSpace(code.Sequence)),
+	}
+	if code.Prefix == "" || code.Number == "" {
+		return Course{}, errors.New("course code prefix and number are required")
+	}
 	courses, err := c.courses(ctx, term, url.Values{"Course": {code.String()}})
 	if err != nil {
 		return Course{}, err

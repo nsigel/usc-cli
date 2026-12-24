@@ -72,6 +72,14 @@ func webregCoursesCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "courses", Short: "List a program's courses or one course with sections", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var code classes.CourseCode
+			if programPrefix == "" {
+				var err error
+				code, err = classes.ParseCourseCode(courseCode)
+				if err != nil {
+					return err
+				}
+			}
 			client, err := openWebReg(cmd)
 			if err != nil {
 				return err
@@ -83,10 +91,6 @@ func webregCoursesCommand() *cobra.Command {
 					return err
 				}
 				return writeJSON(cmd, courses)
-			}
-			code, err := classes.ParseCourseCode(courseCode)
-			if err != nil {
-				return err
 			}
 			course, err := client.Course(cmd.Context(), term, code)
 			if err != nil {
@@ -224,11 +228,6 @@ func webregSubmitCommand() *cobra.Command {
 			if !confirm {
 				return errors.New("submit changes your enrollment; review usc webreg checkout, then pass --confirm")
 			}
-			client, err := openWebReg(cmd)
-			if err != nil {
-				return err
-			}
-			defer client.Close()
 			data, err := os.ReadFile(previewFile)
 			if err != nil {
 				return err
@@ -237,6 +236,11 @@ func webregSubmitCommand() *cobra.Command {
 			if err := json.Unmarshal(data, &preview); err != nil {
 				return err
 			}
+			client, err := openWebReg(cmd)
+			if err != nil {
+				return err
+			}
+			defer client.Close()
 			result, err := client.Submit(cmd.Context(), &preview)
 			if err != nil {
 				return err

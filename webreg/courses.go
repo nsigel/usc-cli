@@ -270,7 +270,7 @@ func parseMeetings(times, days, locations []string) ([]classes.Meeting, error) {
 }
 
 func clockTime(printed string) (string, error) {
-	parsed, err := time.Parse("03:04pm", strings.TrimSpace(printed))
+	parsed, err := time.Parse("3:04pm", strings.ToLower(strings.TrimSpace(printed)))
 	if err != nil {
 		return "", fmt.Errorf("unreadable meeting time %q", printed)
 	}

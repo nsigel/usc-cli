@@ -101,7 +101,7 @@ func (c *Client) seedFromTermsPage(document *html.Node) {
 
 // Error describes a WebReg request the server rejected. Message is a short
 // server explanation when one was safe to include. RedirectPath is the
-// WebReg page a rejected POST was sent to, such as /Acknowledgement, without
+// WebReg page a rejected request was sent to, such as /Acknowledgement, without
 // its query string, which can carry tokens.
 type Error struct {
 	Operation    string
@@ -146,14 +146,33 @@ func (c *Client) SelectTerm(ctx context.Context, term string) error {
 		if signInURL(next) {
 			return errSessionInvalid
 		}
-		c.activeTerm = term
-		return nil
+		targetPath := strings.TrimRight(next.Path, "/")
+		if strings.EqualFold(next.Host, "webreg.usc.edu") &&
+			(strings.EqualFold(targetPath, "/Departments") ||
+				strings.EqualFold(targetPath, "/Acknowledgement") ||
+				strings.EqualFold(targetPath, "/Restrictions")) {
+			c.activeTerm = term
+			return nil
+		}
+		return &Error{Operation: "GET " + path, Status: response.StatusCode, Message: safeServerMessage(data), RedirectPath: next.Path}
+	}
+	if response.StatusCode == http.StatusUnauthorized {
+		return errSessionInvalid
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return &Error{Operation: "GET " + path, Status: response.StatusCode, Message: safeServerMessage(data)}
 	}
-	c.activeTerm = term
-	return nil
+	if strings.EqualFold(strings.TrimRight(response.Request.URL.Path, "/"), "/Departments") {
+		c.activeTerm = term
+		return nil
+	}
+	for _, listed := range parseTerms(dom.Parse(data)) {
+		if listed.Code == term && listed.Active {
+			c.activeTerm = term
+			return nil
+		}
+	}
+	return &Error{Operation: "GET " + path, Status: response.StatusCode, Message: "WebReg did not select term " + term}
 }
 
 func (c *Client) useTerm(ctx context.Context, term string) error {
@@ -234,12 +253,14 @@ func (c *Client) post(ctx context.Context, path string, form url.Values, referer
 	}
 	redirectPath := ""
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		next, err := response.Request.URL.Parse(response.Header.Get("Location"))
-		if err == nil && signInURL(next) {
-			return nil, errSessionInvalid
-		}
-		if err == nil {
-			redirectPath = next.Path
+		if location := response.Header.Get("Location"); location != "" {
+			next, err := response.Request.URL.Parse(location)
+			if err == nil && signInURL(next) {
+				return nil, errSessionInvalid
+			}
+			if err == nil {
+				redirectPath = next.Path
+			}
 		}
 	}
 	if response.StatusCode == http.StatusUnauthorized {

@@ -214,6 +214,9 @@ func (c *Client) postCheckout(ctx context.Context, checkout *Checkout) (*Checkou
 	if checkout.submitForm.Get(tokenField) == "" {
 		return nil, errors.New("WebReg checkout did not provide a request verification token")
 	}
+	if activeTerm := checkout.submitForm.Get("activeTerm"); activeTerm != "" && activeTerm != checkout.Term {
+		return nil, fmt.Errorf("WebReg checkout form is for term %s, not %s", activeTerm, checkout.Term)
+	}
 	data, err := c.postForm(ctx, "/CheckoutResponse", checkout.submitForm, "/Checkout")
 	if err != nil {
 		return nil, err
@@ -222,8 +225,12 @@ func (c *Client) postCheckout(ctx context.Context, checkout *Checkout) (*Checkou
 }
 
 func (checkout *Checkout) sameChangesAs(other *Checkout) bool {
-	return checkout.Term == other.Term &&
-		maps.Equal(checkout.actionsBySectionID(), other.actionsBySectionID())
+	if checkout.Term != other.Term || len(checkout.Changes) != len(other.Changes) {
+		return false
+	}
+	left := checkout.actionsBySectionID()
+	right := other.actionsBySectionID()
+	return len(left) == len(checkout.Changes) && len(right) == len(other.Changes) && maps.Equal(left, right)
 }
 
 func (checkout *Checkout) actionsBySectionID() map[string]CheckoutAction {

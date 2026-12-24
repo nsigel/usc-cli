@@ -83,9 +83,10 @@ func (c *Client) Add(ctx context.Context, term string, sectionID string) error {
 		_, err = c.postAJAX(ctx, sectionPath(term, sectionID, "add"), form, "/Courses")
 		return err
 	}
+	hadCachedToken := c.requestVerificationToken != ""
 	err := add()
 	var rejected *Error
-	if errors.As(err, &rejected) && rejected.Status == http.StatusBadRequest {
+	if hadCachedToken && errors.As(err, &rejected) && rejected.Status == http.StatusBadRequest {
 		// ASP.NET Core answers a token it no longer accepts with 400.
 		c.requestVerificationToken = ""
 		err = add()
