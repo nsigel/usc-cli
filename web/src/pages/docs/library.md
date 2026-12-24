@@ -79,5 +79,6 @@ If the result is `OutcomeUnknown`, check pending and past orders before retrying
 ```sh
 go run ./examples/availability   # today's Leavey rooms, no sign-in
 go run ./examples/brightspace    # your enrollments
+go run ./examples/classes        # published terms and schools, no sign-in
 go run ./examples/webreg         # the newest term's course bin
 ```

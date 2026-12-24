@@ -52,7 +52,7 @@ usc webreg courses --term 20271 --course BUAD-306
 usc handshake career-fairs --date next-30
 usc libcal schedule --date tomorrow --category rooms --min-capacity 4
 usc directory students --last-name smith --school Viterbi
-usc classes 20271 CSCI-270
+usc classes course 20271 CSCI-270
 ```
 
 ## Docs

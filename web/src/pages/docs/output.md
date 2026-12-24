@@ -28,6 +28,6 @@ Errors print as JSON to stderr with exit code 1. When applicable, `code` identif
 | `usc directory ...` | Student Directory search. [Student Directory](/docs/directory/) |
 | `usc libcal ...` | Leavey rooms, schedules, and bookings. [Leavey Library](/docs/libcal/) |
 | `usc mobileorder ...` | Dining menus, carts, quotes, and orders. [Mobile ordering](/docs/mobileorder/) |
-| `usc classes TERM COURSE` | Public course sections. [Schedule of Classes](/docs/classes/) |
+| `usc classes ...` | Terms, schools, programs, general education, courses, and search. [Schedule of Classes](/docs/classes/) |
 | `usc skill` | Print the agent skill as Markdown |
 | `usc version` | Print the version and commit |
