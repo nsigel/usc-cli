@@ -27,7 +27,7 @@ func (code CourseCode) String() string {
 // courseCodePattern separates a sequence letter from the catalog suffix that
 // may follow it. USC's suffix letters are a capital L (lab) and lowercase
 // letters (g, m, p, w, x); sequence letters are the other capitals.
-var courseCodePattern = regexp.MustCompile(`^([A-Za-z]+)-?([0-9]+)([A-KM-Z]?)(L?[a-z]*)$`)
+var courseCodePattern = regexp.MustCompile(`^([A-Za-z]+)-?([0-9]+)([A-KM-Z]?)(L?[gmpwx]*)$`)
 
 // ParseCourseCode reads a course code as USC writes it, with or without the
 // hyphen, spaces, and catalog suffix: "CSCI-102", "CSCI 102L", "BUAD-200 x",

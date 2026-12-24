@@ -27,19 +27,36 @@ type Client struct {
 	http *http.Client
 }
 
+var sharedTransport = newSharedTransport()
+
+func newSharedTransport() http.RoundTripper {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport := base.Clone()
+		transport.MaxIdleConns = 64
+		transport.MaxIdleConnsPerHost = 16
+		transport.IdleConnTimeout = 90 * time.Second
+		return transport
+	}
+	return &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	}
+}
+
 // New returns a Schedule of Classes client.
 func New() *Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConns = 64
-	transport.MaxIdleConnsPerHost = 16
-	transport.IdleConnTimeout = 90 * time.Second
 	return &Client{http: &http.Client{
-		Transport: transport,
+		Transport: sharedTransport,
 		Timeout:   30 * time.Second,
 	}}
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, result any) error {
+	if c == nil || c.http == nil {
+		return errors.New("classes client is not initialized")
+	}
 	target := apiURL + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()

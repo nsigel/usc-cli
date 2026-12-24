@@ -16,6 +16,9 @@ func (day Weekday) String() string {
 
 // MarshalText writes the day's English name.
 func (day Weekday) MarshalText() ([]byte, error) {
+	if day < Weekday(time.Sunday) || day > Weekday(time.Saturday) {
+		return nil, fmt.Errorf("invalid weekday %d", int(day))
+	}
 	return []byte(day.String()), nil
 }
 

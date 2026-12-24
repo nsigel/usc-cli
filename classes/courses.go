@@ -164,6 +164,11 @@ func (c *Client) Course(ctx context.Context, termCode string, code CourseCode) (
 	if err := validateTermCode(termCode); err != nil {
 		return Course{}, err
 	}
+	code = CourseCode{
+		Prefix:   strings.ToUpper(strings.TrimSpace(code.Prefix)),
+		Number:   strings.TrimSpace(code.Number),
+		Sequence: strings.ToUpper(strings.TrimSpace(code.Sequence)),
+	}
 	if code.Prefix == "" || code.Number == "" {
 		return Course{}, errors.New("course code prefix and number are required")
 	}
@@ -385,7 +390,10 @@ func normalizeSection(wire sectionResponse) (Section, error) {
 // followed by its clearance letter ("30009 R"), and returns the five digits.
 func ParseSectionID(text string) (string, error) {
 	fields := strings.Fields(text)
-	if len(fields) == 0 || len(fields[0]) != 5 || strings.Trim(fields[0], "0123456789") != "" {
+	if len(fields) == 0 || len(fields) > 2 || len(fields[0]) != 5 || strings.Trim(fields[0], "0123456789") != "" {
+		return "", fmt.Errorf("section ID must be five digits such as 30009, got %q", text)
+	}
+	if len(fields) == 2 && fields[1] != "R" && fields[1] != "D" {
 		return "", fmt.Errorf("section ID must be five digits such as 30009, got %q", text)
 	}
 	return fields[0], nil
@@ -410,17 +418,19 @@ var weekdaysByAbbreviation = map[string]Weekday{
 }
 
 // normalizeMeetings drops the placeholder USC lists for a section whose time
-// is to be announced, which has no days and "TBA" for both times.
+// is to be announced, which has no days and blank or "TBA" times.
 func normalizeMeetings(wire []meetingResponse) ([]Meeting, error) {
 	meetings := []Meeting{}
 	for _, wireMeeting := range wire {
-		if len(wireMeeting.Days) == 0 && wireMeeting.StartTime == "TBA" {
+		startTime := clockTime(wireMeeting.StartTime)
+		endTime := clockTime(wireMeeting.EndTime)
+		if len(wireMeeting.Days) == 0 && startTime == "" && endTime == "" {
 			continue
 		}
 		meeting := Meeting{
 			Weekdays:  make([]Weekday, len(wireMeeting.Days)),
-			StartTime: clockTime(wireMeeting.StartTime),
-			EndTime:   clockTime(wireMeeting.EndTime),
+			StartTime: startTime,
+			EndTime:   endTime,
 		}
 		for index, abbreviation := range wireMeeting.Days {
 			weekday, known := weekdaysByAbbreviation[abbreviation]
