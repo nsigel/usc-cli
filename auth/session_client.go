@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"slices"
 
 	http "github.com/saucesteals/fhttp"
 )
@@ -23,6 +24,12 @@ type CookiePolicy struct {
 }
 
 func OpenSession(options Options, policy CookiePolicy) (*Session, error) {
+	if options.SessionStore != nil && options.SessionFile != "" {
+		return nil, errors.New("set either SessionStore or SessionFile, not both")
+	}
+	if options.SessionFile != "" {
+		options.SessionStore = FileSessionStore{Path: options.SessionFile}
+	}
 	credentials, err := options.ResolveCredentials()
 	if err != nil {
 		return nil, err
@@ -36,12 +43,20 @@ func OpenSession(options Options, policy CookiePolicy) (*Session, error) {
 	authenticator.duoPushDevice = options.DuoPushDevice
 	authenticator.duoSMSDevice = options.DuoSMSDevice
 	authenticator.duoPushStarted = options.DuoPushStarted
-	if options.SessionFile != "" {
-		if err := loadSession(options.SessionFile, authenticator.jar, policy.ResetDomains); err != nil {
+	if options.SessionStore != nil {
+		if err := loadStoredSession(options.SessionStore, authenticator.jar, policy.ResetDomains); err != nil {
 			return nil, err
 		}
 	}
 	return &Session{authenticator: authenticator, options: options, credentials: credentials, policy: policy}, nil
+}
+
+// Close closes idle HTTP connections held by the session.
+func (s *Session) Close() {
+	if s == nil || s.authenticator == nil || s.authenticator.client == nil {
+		return
+	}
+	s.authenticator.client.CloseIdleConnections()
 }
 
 func (s *Session) Do(request *http.Request) (*http.Response, error) {
@@ -72,11 +87,30 @@ func (s *Session) Authenticate(ctx context.Context, target, referer string) (*ht
 }
 
 func (s *Session) save() error {
-	switch {
-	case s.options.SessionFile == "":
+	store := s.options.SessionStore
+	if store == nil {
 		return nil
-	case len(s.policy.ResetDomains) > 0:
-		return saveSessionReplacingDomains(s.options.SessionFile, s.authenticator.jar, s.policy.ResetDomains, s.policy.PreserveCookies)
 	}
-	return saveSession(s.options.SessionFile, s.authenticator.jar)
+	cookies := s.authenticator.jar.snapshot()
+	if len(s.policy.ResetDomains) > 0 && len(s.policy.PreserveCookies) > 0 {
+		previous, err := store.Load()
+		if err != nil && !errors.Is(err, ErrSessionNotFound) {
+			return err
+		}
+		preserved := func(entry StoredCookie) bool {
+			return cookieMatchesDomains(entry, s.policy.ResetDomains) && slices.Contains(s.policy.PreserveCookies, entry.Cookie.Name)
+		}
+		cookies = slices.DeleteFunc(cookies, preserved)
+		for _, entry := range previous {
+			if preserved(entry) && !expired(entry.Cookie) {
+				source, err := url.ParseRequestURI(entry.SetBy)
+				if err != nil || source.Scheme != "https" || source.Host == "" {
+					return errors.New("invalid cookie source in session")
+				}
+				cookies = append(cookies, entry)
+			}
+		}
+		sortStoredCookies(cookies)
+	}
+	return store.Save(cookies)
 }

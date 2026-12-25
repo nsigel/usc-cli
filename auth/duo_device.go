@@ -56,13 +56,17 @@ type duoPortalData struct {
 	} `json:"webauthn_credentials"`
 }
 
-var duoActivationHost = regexp.MustCompile(`^api-[a-zA-Z0-9]+\.duosecurity\.com$`)
+var (
+	ErrDuoDeviceNotFound = errors.New("Duo device not found")
+	duoActivationHost    = regexp.MustCompile(`^api-[a-zA-Z0-9]+\.duosecurity\.com$`)
+)
 
 func ListDuoDevices(ctx context.Context, options Options) ([]DuoDeviceInfo, error) {
 	s, err := OpenSession(options, CookiePolicy{})
 	if err != nil {
 		return nil, err
 	}
+	defer s.Close()
 	_, portal, err := duoPortal(ctx, s)
 	if err != nil {
 		return nil, err
@@ -107,6 +111,7 @@ func CreateDuoDevice(ctx context.Context, options Options) (*DuoDevice, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer s.Close()
 	if s.credentials.DuoTOTPSecret != "" {
 		return nil, errors.New("a Duo TOTP credential is already configured; delete that enrollment before creating another")
 	}
@@ -297,6 +302,7 @@ func DeleteDuoDevice(ctx context.Context, options Options, id string) (*DuoDevic
 	if err != nil {
 		return nil, err
 	}
+	defer s.Close()
 	base, portal, err := duoPortal(ctx, s)
 	if err != nil {
 		return nil, err
@@ -359,6 +365,7 @@ func RenameDuoDevice(ctx context.Context, options Options, id, name string) (*Du
 	if err != nil {
 		return nil, err
 	}
+	defer s.Close()
 	base, portal, err := duoPortal(ctx, s)
 	if err != nil {
 		return nil, err
@@ -373,7 +380,7 @@ func RenameDuoDevice(ctx context.Context, options Options, id, name string) (*Du
 				return nil, errors.New("WebAuthn credentials must be renamed in USC Duo device management")
 			}
 		}
-		return nil, fmt.Errorf("no Duo phone or TOTP device has ID %s; run usc duo device list to find it", id)
+		return nil, fmt.Errorf("%w: no Duo phone or TOTP device has ID %s", ErrDuoDeviceNotFound, id)
 	}
 	if err := renameDuoPhone(ctx, s, base, portal.XSRF, id, name); err != nil {
 		return nil, err

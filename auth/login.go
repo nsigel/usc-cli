@@ -23,7 +23,8 @@ var (
 	ErrDuoPushRejected = errors.New("Duo push was not approved")
 	ErrDuoPushTimedOut = fmt.Errorf("%w: approval timed out", ErrDuoPushRejected)
 
-	ErrSessionInvalid = errors.New("session expired")
+	ErrSessionInvalid  = errors.New("session expired")
+	ErrSessionNotFound = errors.New("session not found")
 )
 
 type Credentials struct {
@@ -53,7 +54,6 @@ type authenticator struct {
 	microsoft          map[string]string
 	passwordSent       bool
 	duoStarted         bool
-	lastTOTPStep       int64
 }
 
 func (a *authenticator) open(ctx context.Context, target string, credentials Credentials, initialReferer *url.URL) (*page, error) {

@@ -96,6 +96,8 @@ func WriteError(cmd *cobra.Command, err error) error {
 	switch {
 	case errors.As(err, &siteErr):
 		info.Action = "usc auth login"
+	case errors.Is(err, auth.ErrDuoDeviceNotFound):
+		info.Action = "usc duo device list"
 	case info.Code == "libcal_booking_unknown", info.Code == "libcal_cleanup_failed":
 		info.Action = "usc libcal release"
 	case info.Code == "libcal_invalid_details":
