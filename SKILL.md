@@ -41,9 +41,9 @@ Rules for sign-in:
 
 ## Registration
 
-`usc webreg terms` lists term codes, and `courses` lists section IDs. Plan changes with `add`, `schedule`, `unschedule`, and `remove`, then show the `checkout` preview to the user before running `submit --confirm`.
+`usc webreg terms` lists term codes, and `courses` lists section IDs. Plan changes with `add`, `schedule`, `unschedule`, and `remove`, save `checkout` to a file, and show the preview to the user before running `submit --preview FILE --confirm`.
 
-`submit` registers all scheduled sections and drops any registered sections that are no longer scheduled.
+`submit` re-reads checkout, aborts without submitting if the pending changes differ from the preview, and otherwise registers all scheduled sections and drops any registered sections that are no longer scheduled.
 
 ## Career events
 

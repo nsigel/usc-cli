@@ -1,16 +1,23 @@
+// Package webreg is a client for USC Web Registration (webreg.usc.edu).
+//
+// WebReg is a server-rendered application: catalog, course bin, and checkout
+// data are parsed from its pages, while course-bin changes use its small
+// section API. The server keeps an active term per session, so every
+// term-scoped method selects its term before reading or changing state.
 package webreg
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nsigel/usc-cli/internal/dom"
 	"io"
 	"net/url"
 	"strings"
 
 	"github.com/nsigel/usc-cli/auth"
+	"github.com/nsigel/usc-cli/internal/dom"
 	http "github.com/saucesteals/fhttp"
+	"golang.org/x/net/html"
 )
 
 const (
@@ -24,45 +31,155 @@ const (
 
 var errSessionInvalid = &auth.SiteError{Site: auth.SiteWebReg, Err: auth.ErrSessionInvalid}
 
+// Doer is the HTTP surface the client needs. auth.Session satisfies it.
 type Doer interface {
 	Do(*http.Request) (*http.Response, error)
 }
 
+// Client reads and changes WebReg state with an authenticated session. A
+// client is sequential: WebReg's active term is shared session state. It
+// remembers the term it made active, so a session needs exactly one client.
 type Client struct {
-	http Doer
+	http       Doer
+	session    *auth.Session
+	activeTerm string
+	// ASP.NET Core accepts any of a session's tokens.
+	requestVerificationToken string
 }
 
+// New creates a WebReg client from an authenticated HTTP client.
 func New(httpClient Doer) *Client {
-	return &Client{http: httpClient}
+	session, _ := httpClient.(*auth.Session)
+	return &Client{http: httpClient, session: session}
 }
 
+// Open signs in through USC SSO and returns an authenticated client. See
+// auth.Options for supplying credentials and keeping the session between
+// runs. It never prompts; authentication failures are *auth.SiteError values.
 func Open(ctx context.Context, options auth.Options) (*Client, error) {
-	session, err := auth.Open(ctx, auth.SiteWebReg, options)
+	session, err := auth.OpenSession(options, auth.CookiePolicy{})
 	if err != nil {
 		return nil, err
 	}
-	return New(session), nil
+	response, err := session.Authenticate(ctx, baseURL+"/Terms", "")
+	if err != nil {
+		if response != nil {
+			response.Body.Close()
+		}
+		session.Close()
+		return nil, auth.ForSite(auth.SiteWebReg, err)
+	}
+	client := New(session)
+	if response != nil {
+		defer response.Body.Close()
+		if response.StatusCode >= 200 && response.StatusCode < 300 {
+			if data, readErr := io.ReadAll(io.LimitReader(response.Body, maxBody)); readErr == nil {
+				client.seedFromTermsPage(dom.Parse(data))
+			}
+		}
+	}
+	return client, nil
 }
 
+// Close closes idle HTTP connections held by the underlying session.
+func (c *Client) Close() {
+	if c == nil || c.session == nil {
+		return
+	}
+	c.session.Close()
+}
+
+func (c *Client) seedFromTermsPage(document *html.Node) {
+	c.rememberRequestToken(document)
+	for _, term := range parseTerms(document) {
+		if term.Active {
+			c.activeTerm = term.Code
+			break
+		}
+	}
+}
+
+// Error describes a WebReg request the server rejected. Message is a short
+// server explanation when one was safe to include. RedirectPath is the
+// WebReg page a rejected request was sent to, such as /Acknowledgement, without
+// its query string, which can carry tokens.
 type Error struct {
-	Operation string
-	Status    int
-	Message   string
+	Operation    string
+	Status       int
+	Message      string
+	RedirectPath string
 }
 
 func (e *Error) Error() string {
-	if e.Message != "" {
-		return fmt.Sprintf("WebReg %s: HTTP %d: %s", e.Operation, e.Status, e.Message)
+	description := fmt.Sprintf("WebReg %s: HTTP %d", e.Operation, e.Status)
+	if e.RedirectPath != "" {
+		description += " to " + e.RedirectPath
 	}
-	return fmt.Sprintf("WebReg %s: HTTP %d", e.Operation, e.Status)
+	if e.Message != "" {
+		description += ": " + e.Message
+	}
+	return description
 }
 
+// SelectTerm makes term WebReg's active term for this session.
 func (c *Client) SelectTerm(ctx context.Context, term string) error {
 	if err := validTerm(term); err != nil {
 		return err
 	}
-	_, err := c.page(ctx, "/Terms?term="+url.QueryEscape(term)+"&handler=TermSelect", "/Terms")
-	return err
+	c.activeTerm = ""
+	path := "/Terms?term=" + url.QueryEscape(term) + "&handler=TermSelect"
+	request, err := c.newRequest(ctx, http.MethodGet, baseURL+path, nil, "/Terms")
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Accept", documentAccept)
+	response, data, err := c.do(request)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		location := response.Header.Get("Location")
+		next, err := response.Request.URL.Parse(location)
+		if err != nil || location == "" {
+			return &Error{Operation: "GET " + path, Status: response.StatusCode, Message: "redirect without a location"}
+		}
+		if signInURL(next) {
+			return errSessionInvalid
+		}
+		targetPath := strings.TrimRight(next.Path, "/")
+		if strings.EqualFold(next.Host, "webreg.usc.edu") &&
+			(strings.EqualFold(targetPath, "/Departments") ||
+				strings.EqualFold(targetPath, "/Acknowledgement") ||
+				strings.EqualFold(targetPath, "/Restrictions")) {
+			c.activeTerm = term
+			return nil
+		}
+		return &Error{Operation: "GET " + path, Status: response.StatusCode, Message: safeServerMessage(data), RedirectPath: next.Path}
+	}
+	if response.StatusCode == http.StatusUnauthorized {
+		return errSessionInvalid
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return &Error{Operation: "GET " + path, Status: response.StatusCode, Message: safeServerMessage(data)}
+	}
+	if strings.EqualFold(strings.TrimRight(response.Request.URL.Path, "/"), "/Departments") {
+		c.activeTerm = term
+		return nil
+	}
+	for _, listed := range parseTerms(dom.Parse(data)) {
+		if listed.Code == term && listed.Active {
+			c.activeTerm = term
+			return nil
+		}
+	}
+	return &Error{Operation: "GET " + path, Status: response.StatusCode, Message: "WebReg did not select term " + term}
+}
+
+func (c *Client) useTerm(ctx context.Context, term string) error {
+	if c.activeTerm == term {
+		return nil
+	}
+	return c.SelectTerm(ctx, term)
 }
 
 func validTerm(term string) error {
@@ -103,6 +220,7 @@ func (c *Client) page(ctx context.Context, path, referer string) ([]byte, error)
 	return nil, fmt.Errorf("WebReg GET %s: too many redirects", path)
 }
 
+// postForm submits a page's form the way a browser navigation does.
 func (c *Client) postForm(ctx context.Context, path string, form url.Values, referer string) ([]byte, error) {
 	return c.post(ctx, path, form, referer, map[string]string{
 		"Accept":       documentAccept,
@@ -110,6 +228,7 @@ func (c *Client) postForm(ctx context.Context, path string, form url.Values, ref
 	})
 }
 
+// postAJAX calls WebReg's section API the way its page scripts do.
 func (c *Client) postAJAX(ctx context.Context, path string, form url.Values, referer string) ([]byte, error) {
 	return c.post(ctx, path, form, referer, map[string]string{
 		"Accept":           "*/*",
@@ -132,16 +251,23 @@ func (c *Client) post(ctx context.Context, path string, form url.Values, referer
 	if err != nil {
 		return nil, err
 	}
+	redirectPath := ""
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		if next, err := response.Request.URL.Parse(response.Header.Get("Location")); err == nil && signInURL(next) {
-			return nil, errSessionInvalid
+		if location := response.Header.Get("Location"); location != "" {
+			next, err := response.Request.URL.Parse(location)
+			if err == nil && signInURL(next) {
+				return nil, errSessionInvalid
+			}
+			if err == nil {
+				redirectPath = next.Path
+			}
 		}
 	}
 	if response.StatusCode == http.StatusUnauthorized {
 		return nil, errSessionInvalid
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, &Error{Operation: "POST " + path, Status: response.StatusCode, Message: safeServerMessage(data)}
+		return nil, &Error{Operation: "POST " + path, Status: response.StatusCode, Message: safeServerMessage(data), RedirectPath: redirectPath}
 	}
 	return data, nil
 }
@@ -180,6 +306,8 @@ func (c *Client) do(request *http.Request) (*http.Response, []byte, error) {
 	return response, data, nil
 }
 
+// landedOnSignIn catches a transport that followed redirects by itself: the
+// sign-in page then arrives as a 200, and only its URL gives it away.
 func landedOnSignIn(response *http.Response) bool {
 	return signInURL(response.Request.URL)
 }
@@ -195,6 +323,8 @@ func signInURL(location *url.URL) bool {
 	return strings.HasPrefix(path, "/auth/login") || path == "/signin-oidc"
 }
 
+// safeServerMessage returns a short server explanation, or nothing when the
+// body is a full page or may echo session state.
 func safeServerMessage(data []byte) string {
 	message := text(dom.Parse(data))
 	if len(data) > 2048 || len(message) > 300 {

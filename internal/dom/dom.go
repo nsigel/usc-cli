@@ -84,12 +84,33 @@ func HasAttr(node *html.Node, name string) bool {
 }
 
 func HasClass(node *html.Node, class string) bool {
-	for _, candidate := range strings.Fields(Attr(node, "class")) {
-		if candidate == class {
+	if class == "" {
+		return false
+	}
+	attr := Attr(node, "class")
+	for len(attr) > 0 {
+		start := 0
+		for start < len(attr) && isHTMLSpace(attr[start]) {
+			start++
+		}
+		attr = attr[start:]
+		if len(attr) == 0 {
+			return false
+		}
+		end := 0
+		for end < len(attr) && !isHTMLSpace(attr[end]) {
+			end++
+		}
+		if attr[:end] == class {
 			return true
 		}
+		attr = attr[end:]
 	}
 	return false
+}
+
+func isHTMLSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
 }
 
 func Text(node *html.Node) string {
