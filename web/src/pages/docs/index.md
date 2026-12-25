@@ -66,7 +66,7 @@ usc skill > ~/.claude/skills/usc-cli/SKILL.md
 ```sh
 usc brightspace courses
 usc libcal schedule --date tomorrow --category rooms --min-capacity 4
-usc classes 20271 CSCI-270
+usc classes course 20271 CSCI-270
 usc mobileorder locations
 ```
 

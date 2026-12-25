@@ -37,7 +37,7 @@ Rules for sign-in:
 
 `usc brightspace courses` returns course IDs for `content`, `grades`, `announcements`, and `assignments`. `content --flat` returns topic IDs for `download`; `assignments` returns folder IDs for `submissions`.
 
-`usc classes TERM_CODE COURSE_CODE` shows public sections, seats, and meeting times without signing in.
+`usc classes` reads the public Schedule of Classes without signing in: list `terms`, `schools`, `program` courses, `general-education` requirements and `general-education-category` courses, look up one `course`, or `search` a term.
 
 ## Registration
 
