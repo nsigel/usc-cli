@@ -202,13 +202,10 @@ func (c *Client) token(ctx context.Context, term string) (string, error) {
 	return "", errors.New("WebReg did not provide a request verification token")
 }
 
-func (c *Client) rememberRequestToken(document *html.Node) bool {
-	token := requestToken(document)
-	if token == "" {
-		return false
+func (c *Client) rememberRequestToken(document *html.Node) {
+	if token := requestToken(document); token != "" {
+		c.requestVerificationToken = token
 	}
-	c.requestVerificationToken = token
-	return true
 }
 
 // calendarDataMarker precedes the events embedded in the calendar page's

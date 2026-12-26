@@ -290,11 +290,17 @@ func (c *Client) page(ctx context.Context, path, referer string) ([]byte, error)
 			referer, target = response.Request.URL.Path, next.String()
 			continue
 		}
+		if finalPath := normalizedPath(response.Request.URL.Path); !strings.EqualFold(finalPath, expectedPath) {
+			status := response.StatusCode
+			if prior := response.Request.Response; prior != nil {
+				status = prior.StatusCode
+			} else if status >= 200 && status < 300 {
+				status = http.StatusFound
+			}
+			return nil, &Error{Operation: "GET " + expectedPath, Status: status, Message: safeServerMessage(data), RedirectPath: finalPath}
+		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			return nil, &Error{Operation: "GET " + expectedPath, Status: response.StatusCode, Message: safeServerMessage(data)}
-		}
-		if finalPath := normalizedPath(response.Request.URL.Path); !strings.EqualFold(finalPath, expectedPath) {
-			return nil, &Error{Operation: "GET " + expectedPath, Status: http.StatusFound, RedirectPath: finalPath}
 		}
 		return data, nil
 	}
