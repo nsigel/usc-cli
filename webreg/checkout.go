@@ -68,15 +68,10 @@ var ErrCheckoutChanged = errors.New("WebReg's pending changes differ from the ch
 
 // Checkout previews the changes Submit would make. It changes nothing.
 func (c *Client) Checkout(ctx context.Context, term string) (*Checkout, error) {
-	if err := c.useTerm(ctx, term); err != nil {
-		return nil, err
-	}
-	data, err := c.page(ctx, "/Checkout", "/CourseBin")
+	_, document, err := c.termPage(ctx, term, "/Checkout", "/CourseBin")
 	if err != nil {
 		return nil, err
 	}
-	document := dom.Parse(data)
-	c.rememberRequestToken(document)
 	wrapper := dom.FindFirst(document, dom.Class("div", "content-wrapper-regconfirm"))
 	if wrapper == nil {
 		return nil, errors.New("WebReg checkout page has an unexpected layout")

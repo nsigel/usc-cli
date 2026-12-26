@@ -28,29 +28,52 @@ type CourseBin struct {
 
 // CourseBin reads a term's course bin.
 func (c *Client) CourseBin(ctx context.Context, term string) (*CourseBin, error) {
-	if err := c.useTerm(ctx, term); err != nil {
-		return nil, err
-	}
-	data, err := c.page(ctx, "/CourseBin", "/Departments")
+	_, document, err := c.termPage(ctx, term, "/CourseBin", "/Departments")
 	if err != nil {
 		return nil, err
 	}
-	document := dom.Parse(data)
-	c.rememberRequestToken(document)
+	status := dom.FindFirst(document, dom.Class("span", "mycbstat"))
+	if status == nil {
+		return nil, errors.New("WebReg course bin page has an unexpected layout")
+	}
+	counts := dom.FindAll(status, dom.Class("span", "courseBinStat"))
+	if len(counts) != 2 {
+		return nil, errors.New("WebReg course bin page has an unexpected layout")
+	}
+	registeredSections, err := strconv.Atoi(text(counts[0]))
+	if err != nil {
+		return nil, fmt.Errorf("WebReg course bin registered count: %w", err)
+	}
+	scheduledSections, err := strconv.Atoi(text(counts[1]))
+	if err != nil {
+		return nil, fmt.Errorf("WebReg course bin scheduled count: %w", err)
+	}
 	courses, err := parseCourses(document)
 	if err != nil {
 		return nil, err
 	}
-	bin := &CourseBin{Term: term, Courses: courses}
-	if status := dom.FindFirst(document, dom.Class("span", "mycbstat")); status != nil {
-		counts := dom.FindAll(status, dom.Class("span", "courseBinStat"))
-		if len(counts) == 2 {
-			bin.RegisteredSections, _ = strconv.Atoi(text(counts[0]))
-			bin.ScheduledSections, _ = strconv.Atoi(text(counts[1]))
+	parsedRegistered := 0
+	for _, course := range courses {
+		for _, section := range course.Sections {
+			if section.CourseBin == nil {
+				return nil, fmt.Errorf("WebReg course bin section %s is missing registration state", section.ID)
+			}
+			if section.CourseBin.Registered {
+				parsedRegistered++
+			}
 		}
-		if _, asOf, ok := strings.Cut(text(status), "(As of "); ok {
-			bin.AsOf = strings.TrimSuffix(asOf, ")")
-		}
+	}
+	if parsedRegistered != registeredSections {
+		return nil, fmt.Errorf("WebReg course bin reports %d registered sections, but %d were parsed", registeredSections, parsedRegistered)
+	}
+	bin := &CourseBin{
+		Term:               term,
+		RegisteredSections: registeredSections,
+		ScheduledSections:  scheduledSections,
+		Courses:            courses,
+	}
+	if _, asOf, ok := strings.Cut(text(status), "(As of "); ok {
+		bin.AsOf = strings.TrimSuffix(asOf, ")")
 	}
 	return bin, nil
 }
@@ -164,7 +187,7 @@ func (c *Client) token(ctx context.Context) (string, error) {
 		return c.requestVerificationToken, nil
 	}
 	for _, path := range []string{"/CourseBin", "/Checkout"} {
-		data, err := c.page(ctx, path, "/Departments")
+		data, _, err := c.page(ctx, path, "/Departments")
 		if err != nil {
 			return "", err
 		}
@@ -202,10 +225,7 @@ type CalendarEvent struct {
 // Calendar returns a term's weekly calendar of scheduled, registered, and
 // conflicting meetings. Dates are a representative week, not term dates.
 func (c *Client) Calendar(ctx context.Context, term string) ([]CalendarEvent, error) {
-	if err := c.useTerm(ctx, term); err != nil {
-		return nil, err
-	}
-	data, err := c.page(ctx, "/Calendar", "/CourseBin")
+	data, _, err := c.termPage(ctx, term, "/Calendar", "/CourseBin")
 	if err != nil {
 		return nil, err
 	}
