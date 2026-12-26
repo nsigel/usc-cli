@@ -28,29 +28,57 @@ type CourseBin struct {
 
 // CourseBin reads a term's course bin.
 func (c *Client) CourseBin(ctx context.Context, term string) (*CourseBin, error) {
-	if err := c.useTerm(ctx, term); err != nil {
-		return nil, err
-	}
-	data, err := c.page(ctx, "/CourseBin", "/Departments")
+	_, document, err := c.termPage(ctx, term, "/CourseBin", "/Departments")
 	if err != nil {
 		return nil, err
 	}
-	document := dom.Parse(data)
-	c.rememberRequestToken(document)
+	status := dom.FindFirst(document, dom.Class("span", "mycbstat"))
+	if status == nil {
+		return nil, errors.New("WebReg course bin page has an unexpected layout")
+	}
+	counts := dom.FindAll(status, dom.Class("span", "courseBinStat"))
+	if len(counts) != 2 {
+		return nil, errors.New("WebReg course bin page has an unexpected layout")
+	}
+	registeredSections, err := strconv.Atoi(text(counts[0]))
+	if err != nil {
+		return nil, fmt.Errorf("WebReg course bin registered count: %w", err)
+	}
+	scheduledSections, err := strconv.Atoi(text(counts[1]))
+	if err != nil {
+		return nil, fmt.Errorf("WebReg course bin scheduled count: %w", err)
+	}
 	courses, err := parseCourses(document)
 	if err != nil {
 		return nil, err
 	}
-	bin := &CourseBin{Term: term, Courses: courses}
-	if status := dom.FindFirst(document, dom.Class("span", "mycbstat")); status != nil {
-		counts := dom.FindAll(status, dom.Class("span", "courseBinStat"))
-		if len(counts) == 2 {
-			bin.RegisteredSections, _ = strconv.Atoi(text(counts[0]))
-			bin.ScheduledSections, _ = strconv.Atoi(text(counts[1]))
+	parsedRegistered, parsedScheduled := 0, 0
+	for _, course := range courses {
+		for _, section := range course.Sections {
+			if section.CourseBin == nil {
+				return nil, fmt.Errorf("WebReg course bin section %s is missing registration state", section.ID)
+			}
+			if section.CourseBin.Registered {
+				parsedRegistered++
+			} else if section.CourseBin.Scheduled {
+				parsedScheduled++
+			}
 		}
-		if _, asOf, ok := strings.Cut(text(status), "(As of "); ok {
-			bin.AsOf = strings.TrimSuffix(asOf, ")")
-		}
+	}
+	if parsedRegistered != registeredSections {
+		return nil, fmt.Errorf("WebReg course bin reports %d registered sections, but %d were parsed", registeredSections, parsedRegistered)
+	}
+	if parsedScheduled != scheduledSections {
+		return nil, fmt.Errorf("WebReg course bin reports %d scheduled sections, but %d were parsed", scheduledSections, parsedScheduled)
+	}
+	bin := &CourseBin{
+		Term:               term,
+		RegisteredSections: registeredSections,
+		ScheduledSections:  scheduledSections,
+		Courses:            courses,
+	}
+	if _, asOf, ok := strings.Cut(text(status), "(As of "); ok {
+		bin.AsOf = strings.TrimSuffix(asOf, ")")
 	}
 	return bin, nil
 }
@@ -75,7 +103,7 @@ func (c *Client) Add(ctx context.Context, term string, sectionID string) error {
 		return err
 	}
 	add := func() error {
-		token, err := c.token(ctx)
+		token, err := c.token(ctx, term)
 		if err != nil {
 			return err
 		}
@@ -159,29 +187,25 @@ func (c *Client) SetGradeOption(ctx context.Context, term string, sectionID stri
 	return text(dom.Parse(data)), nil
 }
 
-func (c *Client) token(ctx context.Context) (string, error) {
+func (c *Client) token(ctx context.Context, term string) (string, error) {
 	if c.requestVerificationToken != "" {
 		return c.requestVerificationToken, nil
 	}
 	for _, path := range []string{"/CourseBin", "/Checkout"} {
-		data, err := c.page(ctx, path, "/Departments")
-		if err != nil {
+		if _, _, err := c.termPage(ctx, term, path, "/Departments"); err != nil {
 			return "", err
 		}
-		if c.rememberRequestToken(dom.Parse(data)) {
+		if c.requestVerificationToken != "" {
 			return c.requestVerificationToken, nil
 		}
 	}
 	return "", errors.New("WebReg did not provide a request verification token")
 }
 
-func (c *Client) rememberRequestToken(document *html.Node) bool {
-	token := requestToken(document)
-	if token == "" {
-		return false
+func (c *Client) rememberRequestToken(document *html.Node) {
+	if token := requestToken(document); token != "" {
+		c.requestVerificationToken = token
 	}
-	c.requestVerificationToken = token
-	return true
 }
 
 // calendarDataMarker precedes the events embedded in the calendar page's
@@ -202,10 +226,7 @@ type CalendarEvent struct {
 // Calendar returns a term's weekly calendar of scheduled, registered, and
 // conflicting meetings. Dates are a representative week, not term dates.
 func (c *Client) Calendar(ctx context.Context, term string) ([]CalendarEvent, error) {
-	if err := c.useTerm(ctx, term); err != nil {
-		return nil, err
-	}
-	data, err := c.page(ctx, "/Calendar", "/CourseBin")
+	data, _, err := c.termPage(ctx, term, "/Calendar", "/CourseBin")
 	if err != nil {
 		return nil, err
 	}

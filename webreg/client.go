@@ -24,9 +24,10 @@ const (
 	baseURL = "https://webreg.usc.edu"
 	host    = "webreg.usc.edu"
 
-	documentAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-	maxRedirects   = 5
-	maxBody        = 16 << 20
+	documentAccept      = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+	maxRedirects        = 5
+	maxTermPageAttempts = 5
+	maxBody             = 16 << 20
 )
 
 var errSessionInvalid = &auth.SiteError{Site: auth.SiteWebReg, Err: auth.ErrSessionInvalid}
@@ -176,6 +177,9 @@ func (c *Client) SelectTerm(ctx context.Context, term string) error {
 }
 
 func (c *Client) useTerm(ctx context.Context, term string) error {
+	if err := validTerm(term); err != nil {
+		return err
+	}
 	if c.activeTerm == term {
 		return nil
 	}
@@ -183,13 +187,83 @@ func (c *Client) useTerm(ctx context.Context, term string) error {
 }
 
 func validTerm(term string) error {
-	if len(term) != 5 || strings.Trim(term, "0123456789") != "" {
-		return fmt.Errorf("term must be a five-digit WebReg term code such as 20271, got %q", term)
+	_, err := termName(term)
+	return err
+}
+
+func termName(term string) (string, error) {
+	if len(term) != 5 || strings.Trim(term[:4], "0123456789") != "" {
+		return "", fmt.Errorf("term must be a five-digit WebReg term code such as 20271, got %q", term)
 	}
-	return nil
+	switch term[4] {
+	case '1':
+		return "Spring " + term[:4], nil
+	case '2':
+		return "Summer " + term[:4], nil
+	case '3':
+		return "Fall " + term[:4], nil
+	default:
+		return "", fmt.Errorf("term must end in 1 (Spring), 2 (Summer), or 3 (Fall), got %q", term)
+	}
+}
+
+func normalizedPath(raw string) string {
+	pathOnly, _, _ := strings.Cut(raw, "?")
+	trimmed := strings.TrimRight(pathOnly, "/")
+	if trimmed == "" {
+		return "/"
+	}
+	return trimmed
+}
+
+func activeTermName(document *html.Node) string {
+	return strings.TrimSuffix(text(dom.FindFirst(document, dom.ID("activeTermTab"))), " Classes")
+}
+
+// termPage loads a term-scoped WebReg page and verifies both the final URL
+// path and #activeTermTab. WebReg backend nodes keep activeTerm in per-node
+// memory, so requests can hit a node that redirects to /Terms or renders
+// another term; termPage clears activeTerm and retries via useTerm instead of
+// returning wrong-page data.
+func (c *Client) termPage(ctx context.Context, term, path, referer string) ([]byte, *html.Node, error) {
+	expectedName, err := termName(term)
+	if err != nil {
+		return nil, nil, err
+	}
+	expectedPath := normalizedPath(path)
+	var lastErr error
+	for range maxTermPageAttempts {
+		if err := c.useTerm(ctx, term); err != nil {
+			return nil, nil, err
+		}
+		data, err := c.page(ctx, path, referer)
+		if err != nil {
+			var webRegErr *Error
+			if errors.As(err, &webRegErr) && strings.EqualFold(webRegErr.RedirectPath, "/Terms") {
+				c.activeTerm = ""
+				lastErr = err
+				continue
+			}
+			return nil, nil, err
+		}
+		document := dom.Parse(data)
+		active := activeTermName(document)
+		if strings.EqualFold(active, expectedName) {
+			c.rememberRequestToken(document)
+			return data, document, nil
+		}
+		c.activeTerm = ""
+		message := "page did not identify an active term"
+		if active != "" {
+			message = fmt.Sprintf("showed %s instead of term %s", active, term)
+		}
+		lastErr = &Error{Operation: "GET " + expectedPath, Status: http.StatusOK, Message: message}
+	}
+	return nil, nil, lastErr
 }
 
 func (c *Client) page(ctx context.Context, path, referer string) ([]byte, error) {
+	expectedPath := normalizedPath(path)
 	target := baseURL + path
 	for range maxRedirects + 1 {
 		request, err := c.newRequest(ctx, http.MethodGet, target, nil, referer)
@@ -204,20 +278,33 @@ func (c *Client) page(ctx context.Context, path, referer string) ([]byte, error)
 		if response.StatusCode >= 300 && response.StatusCode < 400 {
 			next, err := response.Request.URL.Parse(response.Header.Get("Location"))
 			if err != nil || response.Header.Get("Location") == "" {
-				return nil, &Error{Operation: "GET " + path, Status: response.StatusCode, Message: "redirect without a location"}
+				return nil, &Error{Operation: "GET " + expectedPath, Status: response.StatusCode, Message: "redirect without a location"}
 			}
 			if signInURL(next) {
 				return nil, errSessionInvalid
 			}
+			nextPath := normalizedPath(next.Path)
+			if !strings.EqualFold(nextPath, expectedPath) {
+				return nil, &Error{Operation: "GET " + expectedPath, Status: response.StatusCode, Message: safeServerMessage(data), RedirectPath: nextPath}
+			}
 			referer, target = response.Request.URL.Path, next.String()
 			continue
 		}
+		if finalPath := normalizedPath(response.Request.URL.Path); !strings.EqualFold(finalPath, expectedPath) {
+			status := response.StatusCode
+			if prior := response.Request.Response; prior != nil {
+				status = prior.StatusCode
+			} else if status >= 200 && status < 300 {
+				status = http.StatusFound
+			}
+			return nil, &Error{Operation: "GET " + expectedPath, Status: status, Message: safeServerMessage(data), RedirectPath: finalPath}
+		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			return nil, &Error{Operation: "GET " + path, Status: response.StatusCode, Message: safeServerMessage(data)}
+			return nil, &Error{Operation: "GET " + expectedPath, Status: response.StatusCode, Message: safeServerMessage(data)}
 		}
 		return data, nil
 	}
-	return nil, fmt.Errorf("WebReg GET %s: too many redirects", path)
+	return nil, fmt.Errorf("WebReg GET %s: too many redirects", expectedPath)
 }
 
 // postForm submits a page's form the way a browser navigation does.
@@ -260,6 +347,9 @@ func (c *Client) post(ctx context.Context, path string, form url.Values, referer
 			}
 			if err == nil {
 				redirectPath = next.Path
+				if strings.EqualFold(normalizedPath(redirectPath), "/Terms") {
+					c.activeTerm = ""
+				}
 			}
 		}
 	}

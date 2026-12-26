@@ -44,7 +44,7 @@ func (c *Client) Terms(ctx context.Context) ([]Term, error) {
 }
 
 func parseTerms(document *html.Node) []Term {
-	active := strings.TrimSuffix(text(dom.FindFirst(document, dom.ID("activeTermTab"))), " Classes")
+	active := activeTermName(document)
 	terms := []Term{}
 	list := dom.FindFirst(document, dom.Class("ul", "terms-list"))
 	for _, link := range dom.FindAll(list, dom.Tag("a")) {
@@ -72,15 +72,10 @@ type Program struct {
 
 // Programs lists a term's schools and their programs.
 func (c *Client) Programs(ctx context.Context, term string) ([]School, error) {
-	if err := c.useTerm(ctx, term); err != nil {
-		return nil, err
-	}
-	data, err := c.page(ctx, "/Departments", "/Terms")
+	_, document, err := c.termPage(ctx, term, "/Departments", "/Terms")
 	if err != nil {
 		return nil, err
 	}
-	document := dom.Parse(data)
-	c.rememberRequestToken(document)
 	headers := dom.FindAll(document, dom.Class("div", "department-header"))
 	bodiesByID := make(map[string]*html.Node, len(headers))
 	for _, header := range headers {
@@ -163,20 +158,15 @@ func (c *Client) Course(ctx context.Context, term string, code classes.CourseCod
 }
 
 func (c *Client) courses(ctx context.Context, term string, query url.Values) ([]Course, error) {
-	if err := c.useTerm(ctx, term); err != nil {
-		return nil, err
-	}
 	courses := []Course{}
 	for page := 1; page <= maxCoursePages; page++ {
 		if page > 1 {
 			query.Set("pageNumber", strconv.Itoa(page))
 		}
-		data, err := c.page(ctx, "/Courses?"+query.Encode(), "/Departments")
+		_, document, err := c.termPage(ctx, term, "/Courses?"+query.Encode(), "/Departments")
 		if err != nil {
 			return nil, err
 		}
-		document := dom.Parse(data)
-		c.rememberRequestToken(document)
 		pageCourses, err := parseCourses(document)
 		if err != nil {
 			return nil, err
