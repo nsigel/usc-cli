@@ -23,7 +23,7 @@ type Term struct {
 // Terms lists the terms open in WebReg. Active marks the session's current
 // term, if one has been selected.
 func (c *Client) Terms(ctx context.Context) ([]Term, error) {
-	data, _, err := c.page(ctx, "/Terms", "")
+	data, err := c.page(ctx, "/Terms", "")
 	if err != nil {
 		return nil, err
 	}

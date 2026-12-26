@@ -52,7 +52,7 @@ func (c *Client) CourseBin(ctx context.Context, term string) (*CourseBin, error)
 	if err != nil {
 		return nil, err
 	}
-	parsedRegistered := 0
+	parsedRegistered, parsedScheduled := 0, 0
 	for _, course := range courses {
 		for _, section := range course.Sections {
 			if section.CourseBin == nil {
@@ -60,11 +60,16 @@ func (c *Client) CourseBin(ctx context.Context, term string) (*CourseBin, error)
 			}
 			if section.CourseBin.Registered {
 				parsedRegistered++
+			} else if section.CourseBin.Scheduled {
+				parsedScheduled++
 			}
 		}
 	}
 	if parsedRegistered != registeredSections {
 		return nil, fmt.Errorf("WebReg course bin reports %d registered sections, but %d were parsed", registeredSections, parsedRegistered)
+	}
+	if parsedScheduled != scheduledSections {
+		return nil, fmt.Errorf("WebReg course bin reports %d scheduled sections, but %d were parsed", scheduledSections, parsedScheduled)
 	}
 	bin := &CourseBin{
 		Term:               term,
@@ -98,7 +103,7 @@ func (c *Client) Add(ctx context.Context, term string, sectionID string) error {
 		return err
 	}
 	add := func() error {
-		token, err := c.token(ctx)
+		token, err := c.token(ctx, term)
 		if err != nil {
 			return err
 		}
@@ -182,16 +187,15 @@ func (c *Client) SetGradeOption(ctx context.Context, term string, sectionID stri
 	return text(dom.Parse(data)), nil
 }
 
-func (c *Client) token(ctx context.Context) (string, error) {
+func (c *Client) token(ctx context.Context, term string) (string, error) {
 	if c.requestVerificationToken != "" {
 		return c.requestVerificationToken, nil
 	}
 	for _, path := range []string{"/CourseBin", "/Checkout"} {
-		data, _, err := c.page(ctx, path, "/Departments")
-		if err != nil {
+		if _, _, err := c.termPage(ctx, term, path, "/Departments"); err != nil {
 			return "", err
 		}
-		if c.rememberRequestToken(dom.Parse(data)) {
+		if c.requestVerificationToken != "" {
 			return c.requestVerificationToken, nil
 		}
 	}
