@@ -37,6 +37,19 @@ func firstForm(page *page) (form, bool) {
 	return result, len(result.Fields) > 0
 }
 
+func samlRequestForm(page *page) (form, bool) {
+	f, ok := firstForm(page)
+	if !ok {
+		return form{}, false
+	}
+	for _, field := range f.Fields {
+		if field.Name == "SAMLRequest" && field.Value != "" {
+			return f, true
+		}
+	}
+	return form{}, false
+}
+
 var (
 	metaRefreshPattern      = regexp.MustCompile(`(?is)(?:^|;)\s*url\s*=\s*["']?\s*([^"'<>\s;]+)`)
 	scriptNavigationPattern = regexp.MustCompile(`(?is)(?:(?:window\.)?location(?:\.href)?\s*=|location\.replace\()\s*["']([^"']+)["']`)

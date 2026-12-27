@@ -10,6 +10,7 @@ const (
 	SiteBrightspace Site = "brightspace"
 	SiteHandshake   Site = "handshake"
 	SiteLibCal      Site = "libcal"
+	SiteLibraries   Site = "libraries"
 	SiteWebReg      Site = "webreg"
 	SiteDirectory   Site = "directory"
 )
@@ -18,6 +19,7 @@ var loginURLs = map[Site]string{
 	SiteBrightspace: "https://brightspace.usc.edu/",
 	SiteDirectory:   "https://uscdirectory.usc.edu/web/directory/student/",
 	SiteHandshake:   "https://usc.joinhandshake.com/auth/saml/70/session/new?redirect_to_idp=true",
+	SiteLibraries:   "https://libproxy.usc.edu/login",
 
 	SiteWebReg: "https://webreg.usc.edu/Terms",
 }

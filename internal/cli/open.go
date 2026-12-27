@@ -9,6 +9,7 @@ import (
 	"github.com/nsigel/usc-cli/directory"
 	"github.com/nsigel/usc-cli/handshake"
 	"github.com/nsigel/usc-cli/libcal"
+	"github.com/nsigel/usc-cli/libraries"
 	"github.com/nsigel/usc-cli/webreg"
 	"github.com/spf13/cobra"
 )
@@ -73,4 +74,12 @@ func openDirectory(cmd *cobra.Command) (*directory.Client, error) {
 		return nil, err
 	}
 	return directory.Open(cmd.Context(), options)
+}
+
+func openLibraries() (*libraries.Client, error) {
+	options, err := signIn()
+	if err != nil {
+		return nil, err
+	}
+	return libraries.Open(options)
 }
