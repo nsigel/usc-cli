@@ -58,12 +58,56 @@ func newAuthenticator() (*authenticator, error) {
 		duoClientHintUA: transport.DefaultHeaders.Get("sec-ch-ua"),
 		microsoft:       make(map[string]string),
 		client: &http.Client{
-			Transport:     transport,
+			Transport:     unquoteCookieTransport{base: transport},
 			Jar:           jar,
 			Timeout:       45 * time.Second,
 			CheckRedirect: neverFollowRedirects,
 		},
 	}, nil
+}
+
+// unquoteCookieTransport strips the double quotes Go's net/http adds around
+// cookie values containing commas (such as EZproxy's ezproxy session cookies),
+// matching browser Cookie header serialization.
+type unquoteCookieTransport struct {
+	base http.RoundTripper
+}
+
+func (t unquoteCookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if cookies := req.Header["Cookie"]; len(cookies) > 0 {
+		for i, header := range cookies {
+			cookies[i] = unquoteCookieHeader(header)
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+func (t unquoteCookieTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func unquoteCookieHeader(header string) string {
+	if !strings.Contains(header, `="`) {
+		return header
+	}
+	parts := strings.Split(header, "; ")
+	changed := false
+	for i, part := range parts {
+		name, value, ok := strings.Cut(part, "=")
+		if ok && len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+			inner := value[1 : len(value)-1]
+			if !strings.ContainsAny(inner, `";`) && strings.Contains(inner, ",") {
+				parts[i] = name + "=" + inner
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return header
+	}
+	return strings.Join(parts, "; ")
 }
 
 func neverFollowRedirects(*http.Request, []*http.Request) error {

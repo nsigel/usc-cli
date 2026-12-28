@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/nsigel/usc-cli/auth"
+	"github.com/nsigel/usc-cli/libraries"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -25,7 +26,7 @@ func New() *cobra.Command {
 	root.PersistentFlags().Bool("compact", false, "emit single-line JSON")
 	root.PersistentFlags().Bool("pretty", false, "pretty-print JSON")
 	root.MarkFlagsMutuallyExclusive("compact", "pretty")
-	root.AddCommand(duoCommand(), authCommand(), brightspaceCommand(), handshakeCommand(), libcalCommand(), webregCommand(), directoryCommand(), classesCommand(), mobileorderCommand(), skillCommand(), versionCommand())
+	root.AddCommand(duoCommand(), authCommand(), brightspaceCommand(), handshakeCommand(), libcalCommand(), librariesCommand(), webregCommand(), directoryCommand(), classesCommand(), mobileorderCommand(), skillCommand(), versionCommand())
 	return root
 }
 
@@ -102,6 +103,10 @@ func WriteError(cmd *cobra.Command, err error) error {
 		info.Action = "usc libcal release"
 	case info.Code == "libcal_invalid_details":
 		info.Action = "usc libcal book --field NAME=VALUE"
+	}
+	var libErr *libraries.Error
+	if errors.As(err, &libErr) && libErr.URL != "" {
+		info.URL = libErr.URL
 	}
 	var methods *auth.DuoMethodsRequired
 	if errors.As(err, &methods) {

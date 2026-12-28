@@ -76,8 +76,11 @@ func (a *authenticator) open(ctx context.Context, target string, credentials Cre
 			current, err = a.follow(ctx, current)
 		case isDuoPrompt(current):
 			current, err = a.duo(ctx, current, credentials)
-		case current.URL.Host == targetURL.Host && current.Status >= 200 && current.Status < 300:
-
+		case (current.URL.Host == targetURL.Host || ezproxyDestination(targetURL, current.URL)) && current.Status >= 200 && current.Status < 300:
+			if form, ok := samlRequestForm(current); ok {
+				current, err = a.submit(ctx, current, form)
+				continue
+			}
 			destination, ok := staticRedirect(current)
 			if !ok {
 				return current, nil
@@ -148,6 +151,20 @@ func isMicrosoftPage(page *page) bool {
 
 func isMicrosoftHost(target *url.URL) bool {
 	return target.Hostname() == "login.microsoftonline.com"
+}
+
+func isEZproxyHost(host string) bool {
+	host = strings.ToLower(host)
+	return host == "libproxy.usc.edu" ||
+		host == "libproxy1.usc.edu" || strings.HasSuffix(host, ".libproxy1.usc.edu") ||
+		host == "libproxy2.usc.edu" || strings.HasSuffix(host, ".libproxy2.usc.edu")
+}
+
+func ezproxyDestination(target, current *url.URL) bool {
+	if !isEZproxyHost(target.Hostname()) || !isEZproxyHost(current.Hostname()) {
+		return false
+	}
+	return current.Path != "/login" && current.Path != "/connect"
 }
 
 func needsMicrosoftReload(page *page) bool {

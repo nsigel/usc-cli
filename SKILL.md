@@ -5,7 +5,8 @@ description: >
   asks what is due, about grades, announcements, or course files; whether a
   class or section has open seats; to plan or change registration; about career
   fairs and events; to look up a student; to find or book a Leavey Library room;
-  or to order food from a USC dining location.
+  to search USC Libraries, download PDFs, or submit Scan & Deliver / ILLiad
+  requests; or to order food from a USC dining location.
 ---
 
 # USC CLI
@@ -16,7 +17,7 @@ Run `usc` commands for the user. Pass `--help` to any command to see its flags a
 
 - `usc` writes JSON to stdout. All money values are integer cents.
 - Errors are JSON on stderr with exit code 1. Check `code`; if `action` is `"usc auth login"`, follow the Sign in section below, and for any other `action`, run that command.
-- Get the user's explicit approval for the exact action before running any mutating command: `webreg submit`, `libcal book`, `libcal cancel`, `career-fair-register`, `career-fair-cancel`, `order place`, `order continue`, and `order cancel`.
+- Get the user's explicit approval for the exact action before running any mutating command: `webreg submit`, `libcal book`, `libcal cancel`, `libraries illiad submit`, `libraries illiad cancel`, `career-fair-register`, `career-fair-cancel`, `order place`, `order continue`, and `order cancel`.
 - Never pick sections, rooms, times, menu modifiers, or form answers on the user's behalf. When more than one option fits, ask.
 - Summarize results for the user instead of dumping raw JSON. Format money in dollars.
 
@@ -58,6 +59,14 @@ Use `usc handshake events` or `career-fairs`. `career-fair FAIR_ID` lists sessio
 Use `usc libcal availability` for a fixed window or `schedule` for flexible times. When booking, pass the exact space ID and interval timestamps printed by `usc`.
 
 To cancel, get the cancellation link from the user's confirmation email, list bookings with `libcal bookings LINK`, and cancel with `cancel LINK --booking ID`.
+
+## USC Libraries
+
+`usc libraries search QUERY` searches the public USC Libraries catalog and electronic collections without signing in (`--scope everything|catalog|articles`, `--type books|articles|journals`). `record RECORD_ID` and `resolve` (`--record`, `--doi`, `--isbn`, `--issn`, `--openurl`) return physical holdings, open-access links, Alma electronic full-text resolution URLs, and a pre-filled ILLiad URL.
+
+`usc libraries download TARGET` downloads a PDF from a URL, DOI, or catalog record ID, routing through USC EZproxy when needed and extracting `citation_pdf_url` from publisher landing pages (`--proxy` forces EZproxy; `--raw` saves non-PDF pages).
+
+For Scan & Deliver and Interlibrary Loan, use `usc libraries illiad status`, `requests` (`--view outstanding|delivered|all`), `request TRANSACTION_ID`, `download TRANSACTION_ID`, `submit` (`--type article|chapter|book`), and `cancel TRANSACTION_ID`. If `status` reports `"registered": false`, the user must complete one-time ILLiad New User Registration at the returned `registration_url` first.
 
 ## Dining orders
 
