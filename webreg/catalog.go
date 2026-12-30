@@ -33,10 +33,10 @@ func (c *Client) Terms(ctx context.Context) ([]Term, error) {
 	if len(terms) == 0 {
 		return nil, errors.New("WebReg terms page listed no terms")
 	}
-	c.activeTerm = ""
+	c.setActiveTerm("")
 	for _, term := range terms {
 		if term.Active {
-			c.activeTerm = term.Code
+			c.setActiveTerm(term.Code)
 			break
 		}
 	}

@@ -7,11 +7,16 @@ import (
 	"maps"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/nsigel/usc-cli/classes"
 	"github.com/nsigel/usc-cli/internal/dom"
 	"golang.org/x/net/html"
 )
+
+// checkoutSubmitTimeout sits past Cloudflare's 100s origin timeout so slow
+// peak-registration SIS submits are not cut off while still processing.
+const checkoutSubmitTimeout = 105 * time.Second
 
 // CheckoutAction is what checkout will do with a section.
 type CheckoutAction string
@@ -211,6 +216,11 @@ func (c *Client) postCheckout(ctx context.Context, checkout *Checkout) (*Checkou
 	}
 	if activeTerm := checkout.submitForm.Get("activeTerm"); activeTerm != "" && activeTerm != checkout.Term {
 		return nil, fmt.Errorf("WebReg checkout form is for term %s, not %s", activeTerm, checkout.Term)
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, checkoutSubmitTimeout)
+		defer cancel()
 	}
 	data, err := c.postForm(ctx, "/CheckoutResponse", checkout.submitForm, "/Checkout")
 	if err != nil {

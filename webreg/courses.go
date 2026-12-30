@@ -38,6 +38,7 @@ type Section struct {
 	// IsClosed is true when WebReg shows "Closed" in place of seat counts;
 	// SeatCapacity and RegisteredSeatCount are then zero.
 	IsClosed            bool `json:"is_closed"`
+	IsCancelled         bool `json:"is_cancelled,omitempty"`
 	SeatCapacity        int  `json:"seat_capacity"`
 	RegisteredSeatCount int  `json:"registered_seat_count"`
 
@@ -248,6 +249,9 @@ func parseMeetings(times, days, locations []string) ([]classes.Meeting, error) {
 		if !found {
 			return nil, fmt.Errorf("unreadable meeting time %q", printedTime)
 		}
+		if strings.EqualFold(strings.TrimSpace(start), "TBA") && strings.EqualFold(strings.TrimSpace(end), "TBA") {
+			continue
+		}
 		meeting := classes.Meeting{Weekdays: []classes.Weekday{}}
 		var err error
 		if meeting.StartTime, err = clockTime(start); err != nil {
@@ -256,7 +260,7 @@ func parseMeetings(times, days, locations []string) ([]classes.Meeting, error) {
 		if meeting.EndTime, err = clockTime(end); err != nil {
 			return nil, err
 		}
-		if index < len(days) {
+		if index < len(days) && !strings.EqualFold(strings.TrimSpace(days[index]), "TBA") {
 			if meeting.Weekdays, err = parseWeekdays(days[index]); err != nil {
 				return nil, err
 			}
@@ -301,6 +305,10 @@ func columnValues(column, label *html.Node) []string {
 func (section *Section) parseSeats(printed string) error {
 	if strings.EqualFold(printed, "closed") {
 		section.IsClosed = true
+		return nil
+	}
+	if strings.EqualFold(printed, "canceled") || strings.EqualFold(printed, "cancelled") {
+		section.IsCancelled = true
 		return nil
 	}
 	registered, capacity, found := strings.Cut(printed, " of ")

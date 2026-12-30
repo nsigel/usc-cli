@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/nsigel/usc-cli/auth"
 	"github.com/nsigel/usc-cli/internal/dom"
@@ -28,6 +29,10 @@ const (
 	maxRedirects        = 5
 	maxTermPageAttempts = 5
 	maxBody             = 16 << 20
+
+	warmTermRequests    = 12
+	warmTermConcurrency = 6
+	loadBalancerCookie  = "DFKJOFDHFUEIR"
 )
 
 var errSessionInvalid = &auth.SiteError{Site: auth.SiteWebReg, Err: auth.ErrSessionInvalid}
@@ -37,12 +42,16 @@ type Doer interface {
 	Do(*http.Request) (*http.Response, error)
 }
 
-// Client reads and changes WebReg state with an authenticated session. A
-// client is sequential: WebReg's active term is shared session state. It
-// remembers the term it made active, so a session needs exactly one client.
+// Client reads and changes WebReg state with an authenticated session. Page
+// reads share per-node active-term state, while section API mutations
+// (Add, Schedule, Unschedule, Remove) address their term in the URL path and
+// may be called concurrently.
 type Client struct {
-	http       Doer
-	session    *auth.Session
+	http    Doer
+	session *auth.Session
+
+	mu         sync.RWMutex
+	tokenMu    sync.Mutex
 	activeTerm string
 	// ASP.NET Core accepts any of a session's tokens.
 	requestVerificationToken string
@@ -90,11 +99,35 @@ func (c *Client) Close() {
 	c.session.Close()
 }
 
+func (c *Client) activeTermCode() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.activeTerm
+}
+
+func (c *Client) setActiveTerm(term string) {
+	c.mu.Lock()
+	c.activeTerm = term
+	c.mu.Unlock()
+}
+
+func (c *Client) cachedRequestToken() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.requestVerificationToken
+}
+
+func (c *Client) setRequestToken(token string) {
+	c.mu.Lock()
+	c.requestVerificationToken = token
+	c.mu.Unlock()
+}
+
 func (c *Client) seedFromTermsPage(document *html.Node) {
 	c.rememberRequestToken(document)
 	for _, term := range parseTerms(document) {
 		if term.Active {
-			c.activeTerm = term.Code
+			c.setActiveTerm(term.Code)
 			break
 		}
 	}
@@ -122,12 +155,77 @@ func (e *Error) Error() string {
 	return description
 }
 
+// WarmTerm selects term across WebReg's backend nodes using short-lived
+// connections so subsequent requests do not bounce to /Terms when Cloudflare
+// rotates origin connections, then selects term on this client's main
+// connection.
+func (c *Client) WarmTerm(ctx context.Context, term string) error {
+	if err := validTerm(term); err != nil {
+		return err
+	}
+	if c.session != nil {
+		freshClient, err := c.session.NewFreshClient(loadBalancerCookie)
+		if err == nil {
+			defer freshClient.CloseIdleConnections()
+			path := "/Terms?term=" + url.QueryEscape(term) + "&handler=TermSelect"
+			semaphore := make(chan struct{}, warmTermConcurrency)
+			var waitGroup sync.WaitGroup
+			var sessionInvalidErr error
+			var errMu sync.Mutex
+
+			for range warmTermRequests {
+				waitGroup.Add(1)
+				go func() {
+					defer waitGroup.Done()
+					select {
+					case semaphore <- struct{}{}:
+						defer func() { <-semaphore }()
+					case <-ctx.Done():
+						return
+					}
+					request, reqErr := c.newRequest(ctx, http.MethodGet, baseURL+path, nil, "/Terms")
+					if reqErr != nil {
+						return
+					}
+					request.Header.Set("Accept", documentAccept)
+					response, doErr := freshClient.Do(request)
+					if doErr != nil {
+						return
+					}
+					_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+					_ = response.Body.Close()
+					if response.StatusCode == http.StatusUnauthorized || landedOnSignIn(response) {
+						errMu.Lock()
+						sessionInvalidErr = errSessionInvalid
+						errMu.Unlock()
+						return
+					}
+					if response.StatusCode >= 300 && response.StatusCode < 400 {
+						if location := response.Header.Get("Location"); location != "" {
+							if next, parseErr := request.URL.Parse(location); parseErr == nil && signInURL(next) {
+								errMu.Lock()
+								sessionInvalidErr = errSessionInvalid
+								errMu.Unlock()
+							}
+						}
+					}
+				}()
+			}
+			waitGroup.Wait()
+			if sessionInvalidErr != nil {
+				return sessionInvalidErr
+			}
+		}
+	}
+	return c.SelectTerm(ctx, term)
+}
+
 // SelectTerm makes term WebReg's active term for this session.
 func (c *Client) SelectTerm(ctx context.Context, term string) error {
 	if err := validTerm(term); err != nil {
 		return err
 	}
-	c.activeTerm = ""
+	c.setActiveTerm("")
 	path := "/Terms?term=" + url.QueryEscape(term) + "&handler=TermSelect"
 	request, err := c.newRequest(ctx, http.MethodGet, baseURL+path, nil, "/Terms")
 	if err != nil {
@@ -152,7 +250,7 @@ func (c *Client) SelectTerm(ctx context.Context, term string) error {
 			(strings.EqualFold(targetPath, "/Departments") ||
 				strings.EqualFold(targetPath, "/Acknowledgement") ||
 				strings.EqualFold(targetPath, "/Restrictions")) {
-			c.activeTerm = term
+			c.setActiveTerm(term)
 			return nil
 		}
 		return &Error{Operation: "GET " + path, Status: response.StatusCode, Message: safeServerMessage(data), RedirectPath: next.Path}
@@ -164,12 +262,12 @@ func (c *Client) SelectTerm(ctx context.Context, term string) error {
 		return &Error{Operation: "GET " + path, Status: response.StatusCode, Message: safeServerMessage(data)}
 	}
 	if strings.EqualFold(strings.TrimRight(response.Request.URL.Path, "/"), "/Departments") {
-		c.activeTerm = term
+		c.setActiveTerm(term)
 		return nil
 	}
 	for _, listed := range parseTerms(dom.Parse(data)) {
 		if listed.Code == term && listed.Active {
-			c.activeTerm = term
+			c.setActiveTerm(term)
 			return nil
 		}
 	}
@@ -180,7 +278,7 @@ func (c *Client) useTerm(ctx context.Context, term string) error {
 	if err := validTerm(term); err != nil {
 		return err
 	}
-	if c.activeTerm == term {
+	if c.activeTermCode() == term {
 		return nil
 	}
 	return c.SelectTerm(ctx, term)
@@ -240,7 +338,7 @@ func (c *Client) termPage(ctx context.Context, term, path, referer string) ([]by
 		if err != nil {
 			var webRegErr *Error
 			if errors.As(err, &webRegErr) && strings.EqualFold(webRegErr.RedirectPath, "/Terms") {
-				c.activeTerm = ""
+				c.setActiveTerm("")
 				lastErr = err
 				continue
 			}
@@ -252,7 +350,7 @@ func (c *Client) termPage(ctx context.Context, term, path, referer string) ([]by
 			c.rememberRequestToken(document)
 			return data, document, nil
 		}
-		c.activeTerm = ""
+		c.setActiveTerm("")
 		message := "page did not identify an active term"
 		if active != "" {
 			message = fmt.Sprintf("showed %s instead of term %s", active, term)
@@ -348,7 +446,7 @@ func (c *Client) post(ctx context.Context, path string, form url.Values, referer
 			if err == nil {
 				redirectPath = next.Path
 				if strings.EqualFold(normalizedPath(redirectPath), "/Terms") {
-					c.activeTerm = ""
+					c.setActiveTerm("")
 				}
 			}
 		}

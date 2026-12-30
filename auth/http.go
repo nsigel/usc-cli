@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	chromeVersion  = "151.0.7922.76"
-	documentAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+	chromeVersion         = "151.0.7922.76"
+	documentAccept        = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+	defaultRequestTimeout = 45 * time.Second
 )
 
 type navigation struct {
@@ -36,20 +37,25 @@ type page struct {
 	request navigation
 }
 
+func newChromeTransport(disableKeepAlives bool) (*mimic.Transport, error) {
+	return mimic.NewTransport(mimic.TransportOptions{
+		Version:  chromeVersion,
+		Brand:    mimic.BrandChrome,
+		Platform: mimic.PlatformMac,
+		Transport: &http.Transport{
+			Proxy:             http.ProxyFromEnvironment,
+			DisableKeepAlives: disableKeepAlives,
+		},
+	})
+}
+
 func newAuthenticator() (*authenticator, error) {
 	jar, err := newSessionJar()
 	if err != nil {
 		return nil, err
 	}
 
-	transport, err := mimic.NewTransport(mimic.TransportOptions{
-		Version:  chromeVersion,
-		Brand:    mimic.BrandChrome,
-		Platform: mimic.PlatformMac,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-		},
-	})
+	transport, err := newChromeTransport(false)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +66,6 @@ func newAuthenticator() (*authenticator, error) {
 		client: &http.Client{
 			Transport:     unquoteCookieTransport{base: transport},
 			Jar:           jar,
-			Timeout:       45 * time.Second,
 			CheckRedirect: neverFollowRedirects,
 		},
 	}, nil
