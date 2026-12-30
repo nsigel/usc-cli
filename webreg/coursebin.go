@@ -97,50 +97,56 @@ func (b *CourseBin) Section(id string) (*Section, error) {
 }
 
 // Add places a section in the course bin. It does not register; schedule the
-// section and submit checkout to register.
+// section and submit checkout to register. Safe to call concurrently.
 func (c *Client) Add(ctx context.Context, term string, sectionID string) error {
-	if err := c.useTerm(ctx, term); err != nil {
+	if err := validTerm(term); err != nil {
 		return err
 	}
-	add := func() error {
+	add := func() (string, error) {
 		token, err := c.token(ctx, term)
 		if err != nil {
-			return err
+			return "", err
 		}
 		form := url.Values{"submit": {"Add"}, tokenField: {token}, "X-Requested-With": {"XMLHttpRequest"}}
 		_, err = c.postAJAX(ctx, sectionPath(term, sectionID, "add"), form, "/Courses")
-		return err
+		return token, err
 	}
-	hadCachedToken := c.requestVerificationToken != ""
-	err := add()
+	hadCachedToken := c.cachedRequestToken() != ""
+	usedToken, err := add()
 	var rejected *Error
 	if hadCachedToken && errors.As(err, &rejected) && rejected.Status == http.StatusBadRequest {
 		// ASP.NET Core answers a token it no longer accepts with 400.
-		c.requestVerificationToken = ""
-		err = add()
+		c.mu.Lock()
+		if c.requestVerificationToken == usedToken {
+			c.requestVerificationToken = ""
+		}
+		c.mu.Unlock()
+		_, err = add()
 	}
 	return err
 }
 
 // Schedule marks a course-bin section to be registered at checkout, or keeps
-// a registered section from being dropped.
+// a registered section from being dropped. Safe to call concurrently.
 func (c *Client) Schedule(ctx context.Context, term string, sectionID string) error {
 	return c.sectionAction(ctx, term, sectionID, "schedule")
 }
 
 // Unschedule removes a section from the planned schedule. A registered
-// section that is unscheduled is dropped when checkout is submitted.
+// section that is unscheduled is dropped when checkout is submitted. Safe to
+// call concurrently.
 func (c *Client) Unschedule(ctx context.Context, term string, sectionID string) error {
 	return c.sectionAction(ctx, term, sectionID, "un-schedule")
 }
 
 // Remove deletes an unscheduled, unregistered section from the course bin.
+// Safe to call concurrently.
 func (c *Client) Remove(ctx context.Context, term string, sectionID string) error {
 	return c.sectionAction(ctx, term, sectionID, "remove")
 }
 
 func (c *Client) sectionAction(ctx context.Context, term string, sectionID string, action string) error {
-	if err := c.useTerm(ctx, term); err != nil {
+	if err := validTerm(term); err != nil {
 		return err
 	}
 	_, err := c.postAJAX(ctx, sectionPath(term, sectionID, action), url.Values{"X-Requested-With": {"XMLHttpRequest"}}, "/CourseBin")
@@ -188,15 +194,20 @@ func (c *Client) SetGradeOption(ctx context.Context, term string, sectionID stri
 }
 
 func (c *Client) token(ctx context.Context, term string) (string, error) {
-	if c.requestVerificationToken != "" {
-		return c.requestVerificationToken, nil
+	if token := c.cachedRequestToken(); token != "" {
+		return token, nil
+	}
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	if token := c.cachedRequestToken(); token != "" {
+		return token, nil
 	}
 	for _, path := range []string{"/CourseBin", "/Checkout"} {
 		if _, _, err := c.termPage(ctx, term, path, "/Departments"); err != nil {
 			return "", err
 		}
-		if c.requestVerificationToken != "" {
-			return c.requestVerificationToken, nil
+		if token := c.cachedRequestToken(); token != "" {
+			return token, nil
 		}
 	}
 	return "", errors.New("WebReg did not provide a request verification token")
@@ -204,7 +215,7 @@ func (c *Client) token(ctx context.Context, term string) (string, error) {
 
 func (c *Client) rememberRequestToken(document *html.Node) {
 	if token := requestToken(document); token != "" {
-		c.requestVerificationToken = token
+		c.setRequestToken(token)
 	}
 }
 
