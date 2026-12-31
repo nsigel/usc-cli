@@ -1,5 +1,6 @@
-// Package classes reads the public USC Schedule of Classes (classes.usc.edu).
-// It needs no sign-in.
+// Package classes reads the USC Schedule of Classes (classes.usc.edu).
+// Public requests need no sign-in; Open signs in through USC SSO to include
+// building and room locations.
 package classes
 
 import (
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsigel/usc-cli/auth"
 	http "github.com/saucesteals/fhttp"
 )
 
@@ -21,10 +23,15 @@ const apiURL = "https://classes.usc.edu/api/"
 // as a course code that is not offered in the term.
 var ErrNotFound = errors.New("not found in the Schedule of Classes")
 
-// Client reads the public Schedule of Classes API. It is safe for concurrent
-// use.
+// Doer performs HTTP requests for a Schedule of Classes client.
+type Doer interface {
+	Do(*http.Request) (*http.Response, error)
+}
+
+// Client reads the Schedule of Classes API. It is safe for concurrent use.
 type Client struct {
-	http *http.Client
+	http  Doer
+	close func()
 }
 
 var sharedTransport = newSharedTransport()
@@ -45,12 +52,38 @@ func newSharedTransport() http.RoundTripper {
 	}
 }
 
-// New returns a Schedule of Classes client.
+// New returns an anonymous Schedule of Classes client.
 func New() *Client {
 	return &Client{http: &http.Client{
 		Transport: sharedTransport,
 		Timeout:   30 * time.Second,
 	}}
+}
+
+// NewWithClient returns a Schedule of Classes client backed by httpClient, such
+// as an authenticated *auth.Session.
+func NewWithClient(httpClient Doer) *Client {
+	return &Client{http: httpClient}
+}
+
+// Open signs in to classes.usc.edu through USC SSO and returns an authenticated
+// client whose meeting responses include building and room locations.
+func Open(ctx context.Context, options auth.Options) (*Client, error) {
+	session, err := auth.Open(ctx, auth.SiteClasses, options)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{
+		http:  session,
+		close: session.Close,
+	}, nil
+}
+
+// Close releases any session owned by Open.
+func (c *Client) Close() {
+	if c != nil && c.close != nil {
+		c.close()
+	}
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, result any) error {
@@ -66,6 +99,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, result 
 		return err
 	}
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("X-CSRF", "1")
 	response, err := c.http.Do(request)
 	if err != nil {
 		return err
