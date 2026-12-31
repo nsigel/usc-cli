@@ -6,6 +6,7 @@ type Site string
 
 const (
 	SiteAccount     Site = "account"
+	SiteClasses     Site = "classes"
 	SiteMobileOrder Site = "mobileorder"
 	SiteBrightspace Site = "brightspace"
 	SiteHandshake   Site = "handshake"
@@ -17,6 +18,7 @@ const (
 
 var loginURLs = map[Site]string{
 	SiteBrightspace: "https://brightspace.usc.edu/",
+	SiteClasses:     "https://classes.usc.edu/auth/login?returnUrl=/",
 	SiteDirectory:   "https://uscdirectory.usc.edu/web/directory/student/",
 	SiteHandshake:   "https://usc.joinhandshake.com/auth/saml/70/session/new?redirect_to_idp=true",
 	SiteLibraries:   "https://libproxy.usc.edu/login",

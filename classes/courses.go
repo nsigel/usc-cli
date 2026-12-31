@@ -120,8 +120,8 @@ type Meeting struct {
 	// StartTime and EndTime are 24-hour campus time: "14:00".
 	StartTime string `json:"start_time"`
 	EndTime   string `json:"end_time"`
-	// Location is the building and room, such as "THH201". The public
-	// Schedule of Classes does not publish it; WebReg does.
+	// Location is the building and room, such as "THH201". It is populated when
+	// signed in to classes.usc.edu or when reading from WebReg.
 	Location string `json:"location,omitempty"`
 }
 
@@ -261,8 +261,12 @@ type sectionResponse struct {
 type meetingResponse struct {
 	Days []string `json:"days"`
 	// StartTime and EndTime are "HH:MM", or "TBA".
-	StartTime string `json:"startTime"`
-	EndTime   string `json:"endTime"`
+	StartTime    string `json:"startTime"`
+	EndTime      string `json:"endTime"`
+	Location     string `json:"location"`
+	Building     string `json:"building"`
+	Room         string `json:"room"`
+	BuildingRoom string `json:"buildingRoom"`
 }
 
 type instructorResponse struct {
@@ -424,13 +428,15 @@ func normalizeMeetings(wire []meetingResponse) ([]Meeting, error) {
 	for _, wireMeeting := range wire {
 		startTime := clockTime(wireMeeting.StartTime)
 		endTime := clockTime(wireMeeting.EndTime)
-		if len(wireMeeting.Days) == 0 && startTime == "" && endTime == "" {
+		location := meetingLocation(wireMeeting)
+		if len(wireMeeting.Days) == 0 && startTime == "" && endTime == "" && location == "" {
 			continue
 		}
 		meeting := Meeting{
 			Weekdays:  make([]Weekday, len(wireMeeting.Days)),
 			StartTime: startTime,
 			EndTime:   endTime,
+			Location:  location,
 		}
 		for index, abbreviation := range wireMeeting.Days {
 			weekday, known := weekdaysByAbbreviation[abbreviation]
@@ -449,4 +455,18 @@ func clockTime(wire string) string {
 		return ""
 	}
 	return wire
+}
+
+func meetingLocation(wire meetingResponse) string {
+	for _, candidate := range []string{
+		wire.BuildingRoom,
+		wire.Location,
+		strings.TrimSpace(wire.Building + " " + wire.Room),
+	} {
+		trimmed := strings.Join(strings.Fields(candidate), " ")
+		if trimmed != "" && !strings.EqualFold(trimmed, "TBA") {
+			return trimmed
+		}
+	}
+	return ""
 }
