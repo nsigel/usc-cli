@@ -32,9 +32,6 @@ const (
 	maxBody             = 16 << 20
 )
 
-// termRetryDelays spaces out repeated /Terms bounces: the first recovery runs
-// immediately (0ms), while further bounces pause briefly in case WebReg is
-// mid-rebalance.
 var termRetryDelays = []time.Duration{
 	0,
 	50 * time.Millisecond,
@@ -390,7 +387,6 @@ func (c *Client) page(ctx context.Context, path, referer string) ([]byte, error)
 	return nil, fmt.Errorf("WebReg GET %s: too many redirects", expectedPath)
 }
 
-// postForm submits a page's form the way a browser navigation does.
 func (c *Client) postForm(ctx context.Context, path string, form url.Values, referer string) ([]byte, error) {
 	data, err := c.post(ctx, path, form, referer, map[string]string{
 		"Accept":       documentAccept,
@@ -402,8 +398,6 @@ func (c *Client) postForm(ctx context.Context, path string, form url.Values, ref
 	return data, err
 }
 
-// postAJAX calls WebReg's section API the way its page scripts do, re-selecting
-// term if a cold backend node redirects the request to /Terms.
 func (c *Client) postAJAX(ctx context.Context, term, path string, form url.Values, referer string) ([]byte, error) {
 	var lastErr error
 	for attempt := range maxTermPageAttempts {
