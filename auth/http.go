@@ -37,15 +37,11 @@ type page struct {
 	request navigation
 }
 
-func newChromeTransport(disableKeepAlives bool) (*mimic.Transport, error) {
+func newChromeTransport() (*mimic.Transport, error) {
 	return mimic.NewTransport(mimic.TransportOptions{
 		Version:  chromeVersion,
 		Brand:    mimic.BrandChrome,
 		Platform: mimic.PlatformMac,
-		Transport: &http.Transport{
-			Proxy:             http.ProxyFromEnvironment,
-			DisableKeepAlives: disableKeepAlives,
-		},
 	})
 }
 
@@ -55,7 +51,7 @@ func newAuthenticator() (*authenticator, error) {
 		return nil, err
 	}
 
-	transport, err := newChromeTransport(false)
+	transport, err := newChromeTransport()
 	if err != nil {
 		return nil, err
 	}

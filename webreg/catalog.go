@@ -28,7 +28,6 @@ func (c *Client) Terms(ctx context.Context) ([]Term, error) {
 		return nil, err
 	}
 	document := dom.Parse(data)
-	c.rememberRequestToken(document)
 	terms := parseTerms(document)
 	if len(terms) == 0 {
 		return nil, errors.New("WebReg terms page listed no terms")
