@@ -39,10 +39,3 @@ func formFields(form *html.Node) map[string]string {
 }
 
 const tokenField = "__RequestVerificationToken"
-
-func requestToken(document *html.Node) string {
-	input := dom.FindFirst(document, func(node *html.Node) bool {
-		return node.Data == "input" && dom.Attr(node, "name") == tokenField && dom.Attr(node, "value") != ""
-	})
-	return dom.Attr(input, "value")
-}

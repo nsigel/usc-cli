@@ -68,47 +68,6 @@ func (s *Session) Do(request *http.Request) (*http.Response, error) {
 	return s.authenticator.client.Do(request)
 }
 
-// NewFreshClient returns a short-lived client that sends this session's current
-// cookies (except any excluded by name) over fresh non-keep-alive connections
-// without modifying the session's cookie jar. Call CloseIdleConnections when done.
-func (s *Session) NewFreshClient(excludeCookies ...string) (*http.Client, error) {
-	if s == nil || s.authenticator == nil || s.authenticator.jar == nil {
-		return nil, errors.New("session is not initialized")
-	}
-	transport, err := newChromeTransport(true)
-	if err != nil {
-		return nil, err
-	}
-	return &http.Client{
-		Transport:     unquoteCookieTransport{base: transport},
-		Jar:           readOnlySessionJar{source: s.authenticator.jar, exclude: excludeCookies},
-		Timeout:       pageTimeout,
-		CheckRedirect: neverFollowRedirects,
-	}, nil
-}
-
-type readOnlySessionJar struct {
-	source  *sessionJar
-	exclude []string
-}
-
-func (jar readOnlySessionJar) SetCookies(*url.URL, []*http.Cookie) {}
-
-func (jar readOnlySessionJar) Cookies(target *url.URL) []*http.Cookie {
-	cookies := jar.source.Cookies(target)
-	if len(jar.exclude) == 0 {
-		return cookies
-	}
-	filtered := make([]*http.Cookie, 0, len(cookies))
-	for _, cookie := range cookies {
-		if slices.Contains(jar.exclude, cookie.Name) {
-			continue
-		}
-		filtered = append(filtered, cookie)
-	}
-	return filtered
-}
-
 func (s *Session) Authenticate(ctx context.Context, target, referer string) (*http.Response, error) {
 	var refererURL *url.URL
 	if referer != "" {

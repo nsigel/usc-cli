@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/nsigel/usc-cli/internal/dom"
-	http "github.com/saucesteals/fhttp"
-	"golang.org/x/net/html"
 )
 
 // CourseBin is a term's myCourseBin: courses the student is planning or
@@ -96,60 +94,43 @@ func (b *CourseBin) Section(id string) (*Section, error) {
 	return nil, fmt.Errorf("section %s is not in the %s course bin", id, b.Term)
 }
 
-// Add places a section in the course bin. It does not register; schedule the
-// section and submit checkout to register. Safe to call concurrently.
+// Add places a section in the course bin and schedules it for checkout. Safe
+// to call concurrently.
 func (c *Client) Add(ctx context.Context, term string, sectionID string) error {
-	if err := validTerm(term); err != nil {
-		return err
-	}
-	add := func() (string, error) {
-		token, err := c.token(ctx, term)
-		if err != nil {
-			return "", err
-		}
-		form := url.Values{"submit": {"Add"}, tokenField: {token}, "X-Requested-With": {"XMLHttpRequest"}}
-		_, err = c.postAJAX(ctx, sectionPath(term, sectionID, "add"), form, "/Courses")
-		return token, err
-	}
-	hadCachedToken := c.cachedRequestToken() != ""
-	usedToken, err := add()
-	var rejected *Error
-	if hadCachedToken && errors.As(err, &rejected) && rejected.Status == http.StatusBadRequest {
-		// ASP.NET Core answers a token it no longer accepts with 400.
-		c.mu.Lock()
-		if c.requestVerificationToken == usedToken {
-			c.requestVerificationToken = ""
-		}
-		c.mu.Unlock()
-		_, err = add()
-	}
-	return err
+	return c.sectionAction(
+		ctx,
+		term,
+		sectionID,
+		"add",
+		url.Values{"submit": {"Add"}, "X-Requested-With": {"XMLHttpRequest"}},
+		"/Courses",
+	)
 }
 
 // Schedule marks a course-bin section to be registered at checkout, or keeps
 // a registered section from being dropped. Safe to call concurrently.
 func (c *Client) Schedule(ctx context.Context, term string, sectionID string) error {
-	return c.sectionAction(ctx, term, sectionID, "schedule")
+	return c.sectionAction(ctx, term, sectionID, "schedule", url.Values{"X-Requested-With": {"XMLHttpRequest"}}, "/CourseBin")
 }
 
 // Unschedule removes a section from the planned schedule. A registered
 // section that is unscheduled is dropped when checkout is submitted. Safe to
 // call concurrently.
 func (c *Client) Unschedule(ctx context.Context, term string, sectionID string) error {
-	return c.sectionAction(ctx, term, sectionID, "un-schedule")
+	return c.sectionAction(ctx, term, sectionID, "un-schedule", url.Values{"X-Requested-With": {"XMLHttpRequest"}}, "/CourseBin")
 }
 
 // Remove deletes an unscheduled, unregistered section from the course bin.
 // Safe to call concurrently.
 func (c *Client) Remove(ctx context.Context, term string, sectionID string) error {
-	return c.sectionAction(ctx, term, sectionID, "remove")
+	return c.sectionAction(ctx, term, sectionID, "remove", url.Values{"X-Requested-With": {"XMLHttpRequest"}}, "/CourseBin")
 }
 
-func (c *Client) sectionAction(ctx context.Context, term string, sectionID string, action string) error {
+func (c *Client) sectionAction(ctx context.Context, term, sectionID, action string, form url.Values, referer string) error {
 	if err := validTerm(term); err != nil {
 		return err
 	}
-	_, err := c.postAJAX(ctx, sectionPath(term, sectionID, action), url.Values{"X-Requested-With": {"XMLHttpRequest"}}, "/CourseBin")
+	_, err := c.postAJAX(ctx, term, sectionPath(term, sectionID, action), form, referer)
 	return err
 }
 
@@ -186,37 +167,11 @@ func (c *Client) SetGradeOption(ctx context.Context, term string, sectionID stri
 		return "", fmt.Errorf("grade option %q is not offered for section %s", code, sectionID)
 	}
 	form := url.Values{option.field: {code}, tokenField: {option.token}, "X-Requested-With": {"XMLHttpRequest"}}
-	data, err := c.postAJAX(ctx, option.path, form, "/CourseBin")
+	data, err := c.postAJAX(ctx, term, option.path, form, "/CourseBin")
 	if err != nil {
 		return "", err
 	}
 	return text(dom.Parse(data)), nil
-}
-
-func (c *Client) token(ctx context.Context, term string) (string, error) {
-	if token := c.cachedRequestToken(); token != "" {
-		return token, nil
-	}
-	c.tokenMu.Lock()
-	defer c.tokenMu.Unlock()
-	if token := c.cachedRequestToken(); token != "" {
-		return token, nil
-	}
-	for _, path := range []string{"/CourseBin", "/Checkout"} {
-		if _, _, err := c.termPage(ctx, term, path, "/Departments"); err != nil {
-			return "", err
-		}
-		if token := c.cachedRequestToken(); token != "" {
-			return token, nil
-		}
-	}
-	return "", errors.New("WebReg did not provide a request verification token")
-}
-
-func (c *Client) rememberRequestToken(document *html.Node) {
-	if token := requestToken(document); token != "" {
-		c.setRequestToken(token)
-	}
 }
 
 // calendarDataMarker precedes the events embedded in the calendar page's
